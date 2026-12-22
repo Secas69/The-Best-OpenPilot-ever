@@ -421,7 +421,7 @@ def start_hotspot(share: bool, ip: str = HOTSPOT_IP) -> subprocess.Popen | None:
   first, last = net.network_address + 2, net.broadcast_address - 1
   # never hand out the gateway's own address to a client: keep the larger side of the range
   if first <= gateway <= last:
-    if gateway - first < last - gateway:
+    if int(gateway) - int(first) < int(last) - int(gateway):
       first = gateway + 1
     else:
       last = gateway - 1
