@@ -419,11 +419,12 @@ def start_hotspot(share: bool, ip: str = HOTSPOT_IP) -> subprocess.Popen | None:
   net = ipaddress.IPv4Interface(f"{ip}/24").network
   gateway = ipaddress.IPv4Address(ip)
   first, last = net.network_address + 2, net.broadcast_address - 1
-  # never hand out the gateway's own address to a client
-  if gateway == first:
-    first += 1
-  if gateway == last:
-    last -= 1
+  # never hand out the gateway's own address to a client: keep the larger side of the range
+  if first <= gateway <= last:
+    if gateway - first < last - gateway:
+      first = gateway + 1
+    else:
+      last = gateway - 1
   return subprocess.Popen(["dnsmasq", "--keep-in-foreground", "--conf-file=/dev/null", "--bind-interfaces", f"--interface={IFACE}", "--except-interface=lo",
                            "--no-ping", "--clear-on-reload", f"--dhcp-range={first},{last},1h", f"--dhcp-leasefile={RUN}/dnsmasq.leases",
                            "--dhcp-authoritative",  # phones ask for the address they had before we rebooted, and wait long if nobody says yes

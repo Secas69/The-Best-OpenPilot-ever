@@ -130,8 +130,14 @@ std::optional<std::vector<uint8_t>> Panda::get_firmware_version() {
 
 bool Panda::up_to_date() {
   if (auto fw_sig = get_firmware_version()) {
-    for (auto fn : { "panda.bin.signed", "panda_h7.bin.signed", "panda_f4.bin.signed" }) {
-      auto content = util::read_file(std::string("../../../panda/board/obj/") + fn);
+    for (auto path : {
+      "../../../panda/board/obj/panda.bin.signed",
+      "../../../panda/board/obj/panda_h7.bin.signed",
+      "../../../panda/board/obj/panda_f4.bin.signed",
+      // xnor's Rivian Longitudinal Upgrade Kit runs its own F4 firmware; keep generic flashing off it
+      "../../sunnypilot/selfdrive/pandad/rivian_long_fw.bin.signed",
+    }) {
+      auto content = util::read_file(path);
       if (content.size() >= fw_sig->size() &&
           memcmp(content.data() + content.size() - fw_sig->size(), fw_sig->data(), fw_sig->size()) == 0) {
         return true;
