@@ -16,9 +16,8 @@ overrides these rules; everything else here applies on both branches (`master` a
   - `opendbc_repo` -> https://github.com/Secas69/opendbc branch `hw1` (sunnypilot/opendbc master plus the
     Tesla HW1 patch set, angle-steering anchor, 14 car ports). Car interfaces, DBC files, safety-model
     parameters and vehicle tests belong there.
-  - `panda` -> https://github.com/Secas69/panda branch `f4` (sunnyhaibin/panda plus the deprecated F4
-    device constants for old white/black pandas). The panda submodule has no stm32f4 board; `Panda.flash()`
-    refuses deprecated F4 hardware and `pandad.flash_panda` skips it with a warning.
+  - `panda` -> https://github.com/Secas69/panda branch `f4` (sunnypilot/panda plus xnor's F4 panda
+    support: restored stm32f4 target, F4 MCU config and the H7-only relay readback check).
   - All other submodules are upstream (sunnypilot/msgq, commaai/rednose, commaai/teleoprtc,
     sunnypilot/tinygrad, sunnypilot/neural-network-data).
 - Fork code in this repository:

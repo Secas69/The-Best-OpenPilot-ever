@@ -67,8 +67,8 @@ be a source base).
   state of [P6g9YHK6/SunnyPilot-TeslaHW1](https://github.com/P6g9YHK6/SunnyPilot-TeslaHW1). It lives in the
   submodules: `opendbc` points at [`Secas69/opendbc`](https://github.com/Secas69/opendbc) branch `hw1`
   (sunnypilot/opendbc master plus the HW1 patch set), `panda` at
-  [`Secas69/panda`](https://github.com/Secas69/panda) branch `f4` (sunnyhaibin/panda plus the deprecated F4
-  device constants).
+  [`Secas69/panda`](https://github.com/Secas69/panda) branch `f4` (sunnypilot/panda plus xnor's F4 panda
+  support, the restored stm32f4 target and the H7-only relay readback check).
 - **Multi-panda / USB-panda stack:** ported from xnor-tech/openpilot `xnor-dev`.
 - **PitStop local web UI:** comes with the P6g9YHK6/SunnyPilot-TeslaHW1 import (`openpilot/pitstop`, toggle in
   the Developer settings).
@@ -81,9 +81,9 @@ be a source base).
   (this repo's LFS download endpoint is a read-only mirror); the stock runner's static driving model is
   provisioned from the public defaults manifest for the checkout's tinygrad pin whenever it is missing or
   incompatible.
-- **Upstream pins:** sunnypilot `master` is synced at `6732fcc52` and sunnypilot/opendbc `master` at
-  `b928e4a2c` (both 2026-11-25); the tracked xnor-tech pins (openpilot `xnor-dev`, opendbc and panda
-  `master-xnor`) and the HW1 commits to keep are listed in `imports_to_maintain.md`.
+- **Upstream pins:** sunnypilot `master` is synced at `fa0c401a4` (2026-12-20) and sunnypilot/opendbc
+  `master` at `4cae2ae0` (2026-12-18), openpilot `master` at `9d2c41b2f` (2026-12-22); xnor-tech
+  `xnor-dev` is at `63f31ee31` (2026-12-10); the HW1 commits to keep are listed in `imports_to_maintain.md`.
 - **Tesla documentation:** [`imports_to_maintain.md`](https://github.com/Secas69/opendbc/blob/hw1/opendbc/car/tesla/imports_to_maintain.md)
   tracks all changes from xnor-tech plus StarPilot-specific fixes that must survive upstream merges (with diff
   commands and merge checklist); [`todo_HW1.md`](https://github.com/Secas69/opendbc/blob/hw1/opendbc/car/tesla/todo_HW1.md)
@@ -162,9 +162,9 @@ be a source base).
 - **Multi-panda / USB-panda:** pandad runs one instance per panda (internal SPI plus libusb for external USB
   pandas); each panda gets `bus_offset = index * 4`, its own `safetyConfigs[i]` (falling back to SILENT), DFU
   recovery/flashing, and `num_pandas` limits the firmware query and fingerprinting to existing buses. The
-  panda submodule has no stm32f4 board; deprecated F4 (white/black) pandas are not in
-  `Panda.SUPPORTED_DEVICES`, so `pandad.flash_panda` skips them with a warning and `Panda.flash()` refuses
-  them.
+  panda submodule carries xnor's F4 support again (restored stm32f4 board, F4 config and MCU type), so
+  deprecated F4 (white/black) pandas are in `Panda.SUPPORTED_DEVICES`, get flashed and run as primary
+  pandas.
 - **Roadmap:** Tesla Legacy support, `op fork` and the PitStop local web UI are available. Planned by
   P6g9YHK6 (not done here): feature parity with other openpilot-supported cars, HW2/AP2 support, Pre-AP
   support and a prototype replacement for the Tesla app.
