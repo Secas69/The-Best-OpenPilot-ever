@@ -238,11 +238,8 @@ class HandlerMixin(LogMixin, UtilMixin):
       self._apply_setting_side_effects(HOTSPOT_TESLA_KEY, body["tesla_online"])
       self.params.put_bool(HOTSPOT_TESLA_KEY, body["tesla_online"])
       self._bump_params_version()
-    if "tesla_online" in body or gateway is not None:
-      if gateway is not None:
-        await loop.run_in_executor(None, apply_hotspot_rules, hotspot_enabled(self.params), str(gateway.ip), str(gateway.network))
-      else:
-        await loop.run_in_executor(None, apply_hotspot_rules, hotspot_enabled(self.params))
+    if gateway is not None:
+      await loop.run_in_executor(None, apply_hotspot_rules, hotspot_enabled(self.params), str(gateway.ip), str(gateway.network))
 
     if "active" in body:
       in_background(set_hotspot_active, body["active"])

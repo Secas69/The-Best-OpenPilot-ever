@@ -596,6 +596,9 @@ def generate_openapi_schema(host: str = "localhost", port: int = 80, dbc=None) -
     ("get", "/api/settings/defaults", "settings", "Settings defaults (off for a toggle without one), keys=a,b,c"),
     ("get", "/api/vehicle/overview", "vehicle", "The car, its capabilities and live drive-side checks"),
     ("get", "/api/vehicle/body", "vehicle", "Readouts from the car (climate, pedals, brake, sensors, ride height, GPS) and Auto Height"),
+    ("get", "/api/sentry/status", "sentry", "Sentry state and status heartbeat"),
+    ("get", "/api/sentry/events", "sentry", "Sentry event index with links and pending uploads"),
+    ("post", "/api/sentry/events/delete", "sentry", "Delete a sentry event (X-Sentry-Token header, eventId)"),
   ]
   for method, path, tag, summary in brief:
     schema["paths"].setdefault(path, {})[method] = {"tags": [tag], "summary": summary, "responses": {"200": {"description": "OK"}}}

@@ -698,10 +698,12 @@ class Networkd:
         or addr.ip in ipaddress.IPv4Network("0.0.0.0/8") or addr.ip in (addr.network.network_address, addr.network.broadcast_address)):
       raise ValueError("bad hotspot gateway")
     # persist it in the hotspot keyfile, so a restart keeps it
-    path, cp = next(((p, c) for p, c in read_keyfiles() if c is not None and is_hotspot(c)), (None, None))
-    if cp is None:
+    found = next(((p, c) for p, c in read_keyfiles() if c is not None and is_hotspot(c)), None)
+    if found is None:
       cp = new_keyfile(ssid or "weedle", self.hotspot_password, hotspot=True)
       path = f"{KEYFILE_DIR}/{cp['connection']['uuid']}.nmconnection"
+    else:
+      path, cp = found
     if "ipv4" not in cp:
       cp["ipv4"] = {"method": "shared", "never-default": "true"}
     cp["ipv4"]["address1"] = f"{addr.ip}/24"
