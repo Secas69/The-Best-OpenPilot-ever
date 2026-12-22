@@ -586,6 +586,7 @@ class Updater:
       # then true up whatever survives against this candidate's own lockfile/pin.
       ["git", "clean", "-xdff", "-e", ".venv/", "-e", "openpilot/selfdrive/modeld/models/*.pkl*"],
       ["git", "submodule", "sync"],
+      ["git", "-c", "remote.origin.fetch=^refs/heads/*", "submodule", "update", "--init", "--depth", "1", "--", "tinygrad_repo"],
       ["git", "submodule", "update", "--init", "--recursive"],
       ["git", "submodule", "foreach", "--recursive", "git", "reset", "--hard"],
     ]

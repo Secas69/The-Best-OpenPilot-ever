@@ -1,20 +1,25 @@
+import asyncio
 import json
 import logging
 import os
+import shutil
 import time
 
 from aiohttp import web
 
 from openpilot.common.hardware.hw import Paths
+from openpilot.common.params import Params
 
 from .constants import PITSTOP_DATA_DIR
+from .base import PitStopBase
+
+# mapd takes its download request from the memory params
+MEM_PARAMS_PATH = "/dev/shm/params"
 
 logger = logging.getLogger("pitstop")
 
 
-from openpilot.common.params import Params
-class OsmMixin:
-  params: Params
+class OsmMixin(PitStopBase):
 
   def _osm_get_cache_path(self, name: str) -> str:
     return os.path.join(PITSTOP_DATA_DIR, f"osm_{name}.json")
@@ -43,7 +48,7 @@ class OsmMixin:
       return True
     try:
       mtime = os.path.getmtime(cache_path)
-      return (time.time() - mtime) > max_age_seconds  # noqa: TID251 - mtime is a wall clock value, monotonic would always differ
+      return (time.time() - mtime) > max_age_seconds
     except Exception:
       return True
 
@@ -80,7 +85,13 @@ class OsmMixin:
         }
       except Exception:
         download_progress = None
-    downloading = bool(self.params.get("OSMDownloadLocations"))
+    try:
+      requested = bool(Params(MEM_PARAMS_PATH).get("OSMDownloadLocations"))
+    except Exception:
+      requested = False
+    # pending covers the time before mapd picks it up, a wait for wifi, and a restart after a stall
+    pending = self.params.get_bool("OsmDownloadPending") or self.params.get_bool("OsmDbUpdatesCheck")
+    downloading = requested or pending
     country = self.params.get("OsmLocationName") or ""
     state = self.params.get("OsmStateName") or ""
     country_title = self.params.get("OsmLocationTitle") or ""
@@ -100,6 +111,7 @@ class OsmMixin:
       "state": state, "state_title": state_title,
       "size_bytes": self._get_map_size(),
       "downloading": downloading, "progress": download_progress,
+      "waiting_for_wifi": pending and not requested and self.params.get_bool("NetworkMetered"),
       "last_checked": last_checked,
     })
 
@@ -170,14 +182,12 @@ class OsmMixin:
     return web.json_response({"status": "ok"})
 
   async def handle_osm_delete(self, request):
-    import shutil
     offline_path = os.path.join(Paths.mapd_root(), "offline") if Paths.mapd_root() else None
     if offline_path and os.path.isdir(offline_path):
-      try:
-        shutil.rmtree(offline_path)
-      except Exception:
-        pass
-    for param in ("OsmDownloadedDate", "OsmLocal", "OsmLocationName", "OsmLocationTitle", "OsmStateName", "OsmStateTitle"):
+      # can be gigabytes of tiles
+      await asyncio.get_running_loop().run_in_executor(None, lambda: shutil.rmtree(offline_path, ignore_errors=True))
+    for param in ("OsmDownloadedDate", "OsmLocal", "OsmLocationName", "OsmLocationTitle", "OsmStateName", "OsmStateTitle",
+                  "OsmDownloadPending"):
       self.params.remove(param)
     logger.info("[OSM] maps deleted")
     return web.json_response({"status": "ok"})

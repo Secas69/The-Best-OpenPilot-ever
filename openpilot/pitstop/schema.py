@@ -1,4 +1,4 @@
-from typing import Any, cast
+from typing import Any
 
 
 def generate_openapi_schema(host: str = "localhost", port: int = 80, dbc=None) -> dict:
@@ -19,6 +19,9 @@ def generate_openapi_schema(host: str = "localhost", port: int = 80, dbc=None) -
       {"name": "models", "description": "Model download and management"},
       {"name": "signals", "description": "DBC-decoded CAN signal sending"},
       {"name": "can", "description": "Raw CAN frame sending"},
+      {"name": "navigation", "description": "Point to point navigation"},
+      {"name": "maps", "description": "Offline maps for mapd"},
+      {"name": "vehicle", "description": "Car recognition and platform selection"},
     ],
     "paths": {
       "/api/status": {
@@ -82,9 +85,8 @@ def generate_openapi_schema(host: str = "localhost", port: int = 80, dbc=None) -
                       "present": {"type": "boolean"},
                       "active": {"type": "boolean", "nullable": True},
                       "max_mode": {"type": "boolean"},
-                      "throttled": {"type": "boolean", "nullable": True,
-                                    "description": "true when the kernel has capped the GPU power level for thermal reasons " +
-                                                   "(thermal_pwrlevel > 0)"},
+                      "throttled": {"type": "boolean", "nullable": True, "description": "true when the kernel has capped the GPU power level " +
+                                                                                  "for thermal reasons (thermal_pwrlevel > 0)"},
                       "thermal_pwrlevel": {"type": "integer", "nullable": True},
                     },
                   },
@@ -107,10 +109,6 @@ def generate_openapi_schema(host: str = "localhost", port: int = 80, dbc=None) -
                       "max_pwrlevel": {"type": "integer", "nullable": True},
                       "num_pwrlevels": {"type": "integer", "nullable": True},
                       "reset_count": {"type": "integer", "nullable": True},
-                      "throttling_raw": {"type": "integer", "nullable": True,
-                                         "description": "raw kgsl/throttling sysfs value: whether thermal throttling is " +
-                                                        "*allowed* (a setting, normally 1), not whether it is " +
-                                                        "happening - see status.throttled for that"},
                     },
                   },
                   "clocks": {"type": "array", "items": {"type": "object", "properties": {
@@ -132,10 +130,9 @@ def generate_openapi_schema(host: str = "localhost", port: int = 80, dbc=None) -
                       "pcie_link_up": {"type": "boolean", "nullable": True},
                       "pcie_link_label": {"type": "string"},
                       "loading": {"type": "boolean", "description": "ChestnutLoading param - a fresher/more specific signal than hardware_state for mid-boot"},
-                      "model_error": {"type": "boolean", "description": "ChestnutModelError param - the big model " +
-                                                                     "failed to load even though hardware was ready"},
-                      "valid": {"type": "boolean", "nullable": True, "description": "Event.valid on the last " +
-                                                                               "chestnutState sample; null if no sample has ever arrived"},
+                      "model_error": {"type": "boolean", "description": "true when the big model failed to load (ChestnutActive is false)"},
+                      "valid": {"type": "boolean", "nullable": True, "description": "Event.valid on the last chestnutState sample; " +
+                                                                              "null if no sample has ever arrived"},
                       "temp_c": {"type": "number"},
                       "memory_temp_c": {"type": "number"},
                       "temp_level": {"type": "string", "enum": ["ok", "warn", "critical"]},
@@ -149,9 +146,8 @@ def generate_openapi_schema(host: str = "localhost", port: int = 80, dbc=None) -
                       "supply_voltage": {"type": "integer", "description": "mV"},
                       "supply_current": {"type": "integer", "description": "mA"},
                       "supply_fault": {"type": "boolean"},
-                      "firmware": {"type": "object", "nullable": True, "description": "present only when a " +
-                                                                                  "mismatch/flash is in progress or failed; " +
-                                                                                  "includes last_error when a flash attempt failed"},
+                      "firmware": {"type": "object", "nullable": True, "description": "present only when a mismatch/flash is in progress or failed; " +
+                                                                                 "includes last_error when a flash attempt failed"},
                       "alerts": {
                         "type": "array", "nullable": True,
                         "description": "currently-active Offroad_Chestnut* alert text (power/PCIe/USB/overheat/etc.), present only when non-empty",
@@ -245,6 +241,13 @@ def generate_openapi_schema(host: str = "localhost", port: int = 80, dbc=None) -
           "responses": {"200": {"description": "OK"}, "400": {"description": "Bad request"}},
         }
       },
+      "/api/health": {
+        "get": {
+          "tags": ["system"],
+          "summary": "System health: detected problems, OS and checkout state, panda safety, MADS and car state",
+          "responses": {"200": {"description": "Health report"}},
+        },
+      },
       "/api/settings/schema": {
         "get": {
           "tags": ["settings"],
@@ -304,16 +307,17 @@ def generate_openapi_schema(host: str = "localhost", port: int = 80, dbc=None) -
                                                 "deviceState.chestnutPresent - the same VID/PID-only signal the " +
                                                 "model manager daemon itself uses), chestnutHardwareState/-Label/" +
                                                 "-Available when relevant (chestnutAvailable mirrors the same " +
-                                                "CHESTNUT_USABLE_STATES gate used for per-bundle selectability), " +
-                                                "and staticProvisioning (outcome of the post-update default-model " +
-                                                "self-heal, if any)"}},
+                                                "CHESTNUT_USABLE_STATES gate used for per-bundle selectability)"}},
         }
       },
       "/api/models/{name}": {
         "delete": {
           "tags": ["models"],
           "summary": "Delete a cached model bundle's files",
-          "parameters": [{"name": "name", "in": "path", "required": True, "schema": {"type": "string"}}],
+          "parameters": [{"name": "name", "in": "path", "required": True, "schema": {"type": "string"}},
+                         {"name": "source", "in": "query", "schema": {"type": "string", "enum": ["qcom", "chestnut"]}},
+                         {"name": "ref", "in": "query", "schema": {"type": "string"},
+                          "description": "Bundle ref; send it when known, names are not unique"}],
           "responses": {"200": {"description": "OK"}, "404": {"description": "Bundle not found"},
                         "409": {"description": "Refused: offroad required, or this bundle is the currently active model"}},
         }
@@ -464,6 +468,39 @@ def generate_openapi_schema(host: str = "localhost", port: int = 80, dbc=None) -
           "responses": {"200": {"description": "Network info"}},
         }
       },
+      "/api/network/wifi-metered": {
+        "get": {
+          "tags": ["system"],
+          "summary": "Metered setting of the current Wi-Fi connection (unknown = detect, yes, no)",
+          "responses": {"200": {"description": "{wifi: connection name or null, metered}"}},
+        },
+        "put": {
+          "tags": ["system"],
+          "summary": "Set the current Wi-Fi as metered (yes), unmetered (no) or detected (unknown), like the device's network usage",
+          "requestBody": {"content": {"application/json": {"schema": {
+            "type": "object", "properties": {"value": {"type": "string", "enum": ["unknown", "yes", "no"]}}}}}},
+          "responses": {"200": {"description": "The new setting"}, "400": {"description": "Bad value"}, "409": {"description": "Not on Wi-Fi"}},
+        },
+      },
+      "/api/network/hotspot": {
+        "get": {
+          "tags": ["system"],
+          "summary": "The device's own hotspot: on or off, SSID, password, gateway, clients, and whether a Tesla's internet check is answered",
+          "responses": {"200": {"description": "{exists, active, ssid, password, gateway, subnet, default_gateway, clients, tesla_online, pending}"}},
+        },
+        "put": {
+          "tags": ["system"],
+          "summary": " ".join((
+            "Turn the hotspot on or off, change its password or gateway IP (any unicast IPv4, its /24 is the hotspot's),",
+            "or the Tesla keep-online answer. Bringing the hotspot up drops the device's Wi-Fi, so that runs after the reply",
+          )),
+          "requestBody": {"content": {"application/json": {"schema": {"type": "object", "properties": {
+            "active": {"type": "boolean"}, "password": {"type": "string", "minLength": 8, "maxLength": 63},
+            "gateway": {"type": "string", "example": "100.100.0.1"}, "tesla_online": {"type": "boolean"}}}}}},
+          "responses": {"200": {"description": "The hotspot, with pending = starting, stopping, restarting or null"},
+                        "400": {"description": "Bad value"}, "409": {"description": "Onroad"}},
+        },
+      },
       "/api/sunnylink": {
         "get": {
           "tags": ["system"],
@@ -488,7 +525,83 @@ def generate_openapi_schema(host: str = "localhost", port: int = 80, dbc=None) -
     },
   }
 
+  place = {"type": "object", "required": ["latitude", "longitude"], "properties": {
+    "latitude": {"type": "number", "minimum": -90, "maximum": 90}, "longitude": {"type": "number", "minimum": -180, "maximum": 180},
+    "name": {"type": "string"}, "address": {"type": "string"}}}
+  place_body = {"required": True, "content": {"application/json": {"schema": place}}}
+  schema["paths"].update({
+    "/api/nav/status": {"get": {"tags": ["navigation"], "summary": "Destination, position, next maneuver, route and saved places",
+                                "responses": {"200": {"description": "Navigation state"}}}},
+    "/api/nav/destination": {
+      "post": {"tags": ["navigation"], "summary": "Navigate to a place (what athena's setNavDestination does)", "requestBody": place_body,
+               "responses": {"200": {"description": "Destination set"}, "400": {"description": "Invalid coordinates"}}},
+      "delete": {"tags": ["navigation"], "summary": "Stop navigating", "responses": {"200": {"description": "Destination cleared"}}},
+    },
+    "/api/nav/search": {"get": {"tags": ["navigation"], "summary": "Search offline map streets (online=1: OpenStreetMap), or parse coordinates / a map link",
+                                "parameters": [{"name": "q", "in": "query", "required": True, "schema": {"type": "string"}}],
+                                "responses": {"200": {"description": "Results"}, "503": {"description": "Search unavailable"}}}},
+  })
+
+  # the rest of the API, briefly: (method, path, tag, summary)
+  brief = [
+    ("get", "/api/telemetry", "system", "Ignition, car, speed and device health"),
+    ("get", "/api/diag", "system", "Live diagnostics snapshot (503 until the first sample)"),
+    ("get", "/api/speeds", "system", "Speeds, cruise, lead and plan (503 until the first sample)"),
+    ("get", "/api/cockpit", "system", "Driving state for the cockpit view (503 until the first sample)"),
+    ("get", "/api/cockpit/live", "system", "Cockpit instruments and the current drive's samples (?drive=&since=, ?max=)"),
+    ("get", "/api/ws", "system", "WebSocket for live pages: send {watch: {id, path, ms}} for any JSON GET, get {id, status, data} on each change"),
+    ("get", "/api/cockpit/camera/{name}", "system", "Newest road, wide or driver camera frame as a JPEG (?size=small|full; 503 while the cameras are off)"),
+    ("get", "/api/update", "system", "Update status: branch, versions, last check"),
+    ("post", "/api/update/check", "system", "Ask the updater to check now"),
+    ("post", "/api/system/reboot", "system", "Reboot the device"),
+    ("post", "/api/system/restart", "system", "Restart openpilot (offroad only)"),
+    ("post", "/api/system/restart-pitstop", "system", "Restart PitStop"),
+    ("get", "/api/logs", "system", "Log lines; query: source, search, process, level, limit"),
+    ("get", "/api/logs/errors", "system", "The last crash log"),
+    ("get", "/api/settings/favorites", "settings", "Favorite setting keys"),
+    ("post", "/api/settings/favorites", "settings", "Replace the favorite setting keys"),
+    ("delete", "/api/backup/{name}", "backup", "Delete a backup"),
+    ("post", "/api/backup/{name}/label", "backup", "Set a backup's label"),
+    ("get", "/api/backup/download/{name}", "backup", "Download a backup file"),
+    ("post", "/api/backup/upload", "backup", "Upload a backup (multipart field 'file')"),
+    ("post", "/api/v1/signals/{name}", "signals", "Send a DBC message by name (one entry per message below once the DBC is loaded)"),
+    ("get", "/api/osm/status", "maps", "Offline map download state"),
+    ("get", "/api/osm/countries", "maps", "Countries available for offline maps"),
+    ("get", "/api/osm/states", "maps", "States of a country available for offline maps"),
+    ("post", "/api/osm/select", "maps", "Choose the offline map region"),
+    ("post", "/api/osm/download", "maps", "Download the selected offline maps"),
+    ("post", "/api/osm/delete", "maps", "Delete the offline maps"),
+    ("put", "/api/nav/places/{slot}", "navigation", "Save home or work"),
+    ("delete", "/api/nav/places/{slot}", "navigation", "Clear home or work"),
+    ("post", "/api/nav/favorites", "navigation", "Add a favorite place"),
+    ("delete", "/api/nav/favorites", "navigation", "Remove a favorite place"),
+    ("delete", "/api/nav/recents", "navigation", "Clear recent destinations"),
+    ("post", "/api/nav/token", "navigation", "Save the Mapbox token"),
+    ("post", "/api/nav/token/test", "navigation", "Test a Mapbox token"),
+    ("get", "/api/tesla/status", "navigation", "Tesla link: account, car, the car's trip, send progress"),
+    ("post", "/api/tesla/link", "navigation", "Tesla sign in (action start, finish, token), choose a car (select), settings"),
+    ("delete", "/api/tesla/link", "navigation", "Sign out of Tesla and forget the tokens"),
+    ("get", "/api/tesla/cars", "navigation", "Cars on the linked Tesla account"),
+    ("post", "/api/tesla/destination", "navigation", "Send a place to the car's navigation (wakes it unless wake is false)"),
+    ("post", "/api/tesla/import", "navigation", "Navigate to the destination set on the car, once"),
+    ("get", "/api/map/coverage", "maps", "Downloaded map squares and their versions; with lat/lon, whether it is covered and its country"),
+    ("get", "/api/map/roads", "maps", "Roads of one map square (tile=<lat>_<lon>, level=0..2), gzipped"),
+    ("get", "/api/vehicle", "vehicle", "Detected car and the selected platform"),
+    ("get", "/api/vehicle/platforms", "vehicle", "Selectable car platforms"),
+    ("post", "/api/vehicle/select", "vehicle", "Force a car platform"),
+    ("delete", "/api/vehicle/select", "vehicle", "Go back to fingerprinting"),
+    ("get", "/api/vehicle/fingerprint_diagnostics", "vehicle", "Why the car was or was not recognized"),
+    ("get", "/api/vehicle/ignition_diagnostics", "vehicle", "How ignition is detected"),
+    ("get", "/api/settings/values", "settings", "Settings values (stored or default), keys=a,b,c"),
+    ("get", "/api/settings/defaults", "settings", "Settings defaults (off for a toggle without one), keys=a,b,c"),
+    ("get", "/api/vehicle/overview", "vehicle", "The car, its capabilities and live drive-side checks"),
+    ("get", "/api/vehicle/body", "vehicle", "Readouts from the car (climate, pedals, brake, sensors, ride height, GPS) and Auto Height"),
+  ]
+  for method, path, tag, summary in brief:
+    schema["paths"].setdefault(path, {})[method] = {"tags": [tag], "summary": summary, "responses": {"200": {"description": "OK"}}}
+
   if dbc is not None:
+    paths: dict[str, Any] = schema["paths"]
     for msg in dbc.msgs.values():
       path = f"/api/v1/signals/{msg.name}"
       sig_props: dict[str, dict[str, Any]] = {}
@@ -504,8 +617,7 @@ def generate_openapi_schema(host: str = "localhost", port: int = 80, dbc=None) -
           sig_props[sig.name]["minimum"] = (0 - sig.offset) / sig.factor
           sig_props[sig.name]["maximum"] = ((1 << sig.size) - 1 - sig.offset) / sig.factor if sig.size < 64 else 0
 
-      # cast keeps the growing dict[str, Any] schema writable even though ty narrows the literal
-      cast(dict[str, Any], schema["paths"])[path] = {
+      paths[path] = {
         "post": {
           "summary": f"Send {msg.name} (0x{msg.address:X})",
           "tags": ["signals"],

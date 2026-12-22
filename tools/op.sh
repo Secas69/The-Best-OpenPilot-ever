@@ -23,13 +23,8 @@ fi
 # =====================
 # FORK CONFIG
 # =====================
-if (( BASH_VERSINFO[0] >= 4 )); then
-  declare -A FORKS REPOS BRANCHES COMMENTS
-else
-  # macOS ships bash 3.2, which has no associative arrays. Fall back to indexed arrays so op.sh
-  # itself keeps working there; only the 'op fork' helpers are affected.
-  FORKS=(); REPOS=(); BRANCHES=(); COMMENTS=()
-fi
+# indexed by fork number; plain arrays so this also loads on bash 3 (macOS)
+FORKS=(); REPOS=(); BRANCHES=(); COMMENTS=()
 FORK_COUNT=0
 FORKS_CONF="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd)/forks.conf"
 UNDECLARED_COUNT=0
@@ -42,7 +37,7 @@ function op_load_fork_config() {
   [[ ! -f "$conf" ]] && return
   FORK_COUNT=0
   while IFS=' ' read -r num repo branch comment; do
-    [[ -z "$num" || "$num" =~ ^# ]] && continue
+    [[ "$num" =~ ^[0-9]+$ ]] || continue  # skips blanks, comments and malformed lines
     FORKS[$num]="${repo%/*}"
     REPOS[$num]="${repo#*/}"
     BRANCHES[$num]="$branch"
@@ -125,7 +120,7 @@ function op_get_openpilot_dir() {
 
   # Fallback to hardcoded directories if not found
   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd)"
-  for dir in "${SCRIPT_DIR%/tools}" "$HOME/openpilot" "/data/openpilot"; do
+  for dir in "$(readlink -f "$SCRIPT_DIR/..")" "$HOME/openpilot" "/data/openpilot"; do
     if [[ -f "$dir/launch_openpilot.sh" ]]; then
       OPENPILOT_ROOT="$dir"
       return 0
@@ -820,7 +815,11 @@ function op_use_fork() {
       shopt -s dotglob
       mv /data/openpilot/* "$existing_path/"
       shopt -u dotglob
-      rmdir /data/openpilot || echo "Warning: could not remove /data/openpilot (running process?), symlinking over it"
+      if ! rmdir /data/openpilot; then
+        # ln -sfn onto a directory would put the link inside it instead of replacing it
+        echo -e "[${RED}✗${NC}] Could not remove /data/openpilot (still in use?). Stop openpilot and run the switch again."
+        return 1
+      fi
     else
       local bak="/data/openpilot.orig.$(date +%s)"
       read -r -p "Migrate unknown /data/openpilot to $bak? [y/N] " confirm
@@ -855,8 +854,15 @@ function op_use_fork() {
         "$py" -c "from Crypto.Hash import SHA512" 2>/dev/null && break
         py=""
       done
-      # agnos.py moved out of system/hardware/tici/ with the openpilot/ restructure
-      PYTHONPATH=$(pwd) "${py:-python3}" openpilot/common/hardware/comma/agnos.py system/hardware/tici/agnos.json --swap || true
+      # current layout first, then the old one for older forks
+      local agnos_py agnos_json
+      for agnos_py in openpilot/common/hardware/comma/agnos.py system/hardware/tici/agnos.py; do [ -f "$agnos_py" ] && break; done
+      for agnos_json in openpilot/common/hardware/comma/agnos.json system/hardware/tici/agnos.json; do [ -f "$agnos_json" ] && break; done
+      if [ -f "$agnos_py" ]; then
+        PYTHONPATH=$(pwd) "${py:-python3}" "$agnos_py" "$agnos_json" --swap || echo -e "[${RED}✗${NC}] OS update failed, run it again before starting openpilot"
+      else
+        echo -e "[${RED}✗${NC}] agnos.py not found in this fork, update the OS manually"
+      fi
     fi
   fi
   echo ""
@@ -1001,7 +1007,7 @@ function op_fork() {
     p|P)    [ -n "$arg" ] && op_purge_fork "$arg" || echo "Usage: p <N|UN>" ;;
     i|I)    [ -n "$arg" ] && op_info_fork "$arg" || echo "Usage: i <N|UN>" ;;
     s|S)    op_fork_status ;;
-    [1-9][0-9]*|[1-9]|U[0-9]*|u[0-9]*) op_use_fork "${opt^^}" ;;
+    [1-9][0-9]*|[1-9]|U[0-9]*|u[0-9]*) op_use_fork "$(echo "$opt" | tr "[:lower:]" "[:upper:]")" ;;
     *)      echo "Invalid option" ;;
   esac
 }
@@ -1033,6 +1039,7 @@ function op_switch() {
   git submodule deinit --all --force
   "${git_nolfs[@]}" reset --hard "${REMOTE}/${BRANCH}"
   git clean -df
+  git -c 'remote.origin.fetch=^refs/heads/*' submodule update --init --depth 1 -- tinygrad_repo
   git submodule update --init --recursive
   git submodule foreach git reset --hard
   git submodule foreach git clean -df

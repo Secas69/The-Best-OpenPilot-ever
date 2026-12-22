@@ -5,24 +5,19 @@ import time
 
 from aiohttp import web
 
-from openpilot.common.basedir import BASEDIR
-from openpilot.cereal import messaging, log
+from openpilot.cereal import custom, messaging, log
+from .logs import LogMixin
+from .car_body import auto_height_settings, body_supported
+from .vehicle_info import car_profile, drive_checks, fw_text
 
 logger = logging.getLogger("pitstop")
 
 
-from collections.abc import Callable
-from typing import Any
-from openpilot.common.params import Params
-class DiagnosticMixin:
-  params: Params
-  _diag: Any
-  _device_state: Any
-  _can_handler: Any
-  _read_swaglog: Callable[..., Any]
+class DiagnosticMixin(LogMixin):
 
   def _get_car_list(self) -> dict:
-    car_list_path = os.path.join(BASEDIR, "openpilot", "sunnypilot", "selfdrive", "car", "car_list.json")
+    # next to this package, so it works whether BASEDIR is the repo root or the openpilot folder
+    car_list_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sunnypilot", "selfdrive", "car", "car_list.json")
     try:
       with open(car_list_path) as f:
         return json.load(f)
@@ -88,6 +83,93 @@ class DiagnosticMixin:
       "is_offroad": self.params.get_bool("IsOffroad"),
     })
 
+  def _read_car_params(self) -> tuple[dict | None, dict | None]:
+    """CarParams of the last fingerprinted car (kept across boots), as plain values."""
+    def name(x):
+      return str(x).split('.')[-1] if x is not None else None
+    cp_dict = sp_dict = None
+    raw = self.params.get("CarParamsPersistent")
+    if raw:
+      from opendbc.car.structs import car
+      cp = messaging.log_from_bytes(raw, car.CarParams)
+      safety = list(cp.safetyConfigs)
+      lat = cp.lateralTuning.which() if hasattr(cp, "lateralTuning") else None
+      cp_dict = {
+        "carFingerprint": str(cp.carFingerprint), "brand": str(cp.brand), "fingerprintSource": name(cp.fingerprintSource),
+        "fuzzyFingerprint": bool(cp.fuzzyFingerprint), "carVin": str(cp.carVin), "dashcamOnly": bool(cp.dashcamOnly),
+        "steerControlType": name(cp.steerControlType), "minSteerSpeed": float(cp.minSteerSpeed),
+        "steerAtStandstill": bool(cp.steerAtStandstill), "maxLateralAccel": float(cp.maxLateralAccel),
+        "steerActuatorDelay": float(cp.steerActuatorDelay), "lateralTuning": str(lat) if lat else None,
+        "openpilotLongitudinalControl": bool(cp.openpilotLongitudinalControl),
+        "alphaLongitudinalAvailable": bool(cp.alphaLongitudinalAvailable), "pcmCruise": bool(cp.pcmCruise),
+        "minEnableSpeed": float(cp.minEnableSpeed), "autoResumeSng": bool(cp.autoResumeSng),
+        "radarUnavailable": bool(cp.radarUnavailable),
+        "safetyModels": [name(s.safetyModel) for s in safety], "safetyParam": int(safety[-1].safetyParam) if safety else None,
+        "mass": float(getattr(cp, "mass", 0.) or 0.) or None, "wheelbase": float(cp.wheelbase), "steerRatio": float(cp.steerRatio),
+        "centerToFront": float(cp.centerToFront), "transmissionType": name(cp.transmissionType),
+        "networkLocation": name(cp.networkLocation), "flags": int(cp.flags),
+        "carFw": [{"ecu": name(f.ecu), "address": int(f.address), "subAddress": int(f.subAddress), "bus": int(f.bus),
+                   "fwVersion": fw_text(bytes(f.fwVersion)), "brand": str(f.brand), "logging": bool(f.logging),
+                   "obdMultiplexing": bool(f.obdMultiplexing)} for f in cp.carFw],
+      }
+    raw_sp = self.params.get("CarParamsSPPersistent")
+    if raw_sp:
+      sp = messaging.log_from_bytes(raw_sp, custom.CarParamsSP)
+      sp_dict = {"flags": int(sp.flags), "safetyParam": int(sp.safetyParam), "pcmCruiseSpeed": bool(sp.pcmCruiseSpeed),
+                 "intelligentCruiseButtonManagementAvailable": bool(sp.intelligentCruiseButtonManagementAvailable),
+                 "nnlcModel": str(sp.neuralNetworkLateralControl.model.name)}
+    return cp_dict, sp_dict
+
+  async def handle_vehicle_overview(self, request):
+    """Everything the Vehicle page shows: the car, its capabilities and the live drive-side checks."""
+    bundle = self.params.get("CarPlatformBundle")
+    if isinstance(bundle, str):
+      try:
+        bundle = json.loads(bundle)
+      except Exception:
+        bundle = None
+    try:
+      cp, sp = self._read_car_params()
+    except Exception:
+      logger.warning("vehicle overview: CarParams", exc_info=True)
+      cp, sp = None, None
+    profile = car_profile(cp, sp, self._get_car_list(), bundle)
+    live = self._drive_snapshot or {}
+    cockpit = self._cockpit_data or {}
+    snap = {
+      **live,
+      "onroad": not self.params.get_bool("IsOffroad"),
+      "isMetric": self.params.get_bool("IsMetric"),
+      "pandas": self._panda_states,
+      "processes": (self._diag or {}).get("processes", []),
+      "services": (self._diag or {}).get("services", []),
+      "calibration": self._calibration,
+      "params": cockpit.get("liveParameters") or {},
+      "dms": cockpit.get("driverMonitoringState") or {},
+    }
+    return web.json_response({
+      "profile": profile,
+      "readiness": drive_checks(profile, snap),
+      "fingerprintLog": self._parse_fingerprint_logs(),
+      "isOffroad": not snap["onroad"],
+      "isMetric": snap["isMetric"],
+    })
+
+  async def handle_vehicle_body(self, request):
+    """What the car reports about itself (live while it's on, the last values otherwise) and the Auto Height settings."""
+    try:
+      cp, sp = self._read_car_params()
+    except Exception:
+      cp, sp = None, None
+    onroad = not self.params.get_bool("IsOffroad")
+    return web.json_response({
+      "onroad": onroad,
+      "isMetric": self.params.get_bool("IsMetric"),
+      "supported": body_supported(cp, sp),
+      "body": self._car_body.snapshot(onroad),
+      "autoHeight": auto_height_settings(self.params),
+    })
+
   async def handle_vehicle_platforms(self, request):
     platforms = self._get_car_list()
     return web.json_response(platforms)
@@ -114,11 +196,6 @@ class DiagnosticMixin:
 
   async def handle_ignition_diagnostics(self, request):
     ds = self._device_state
-    ignition_on = False
-    ignition_line = False
-    ignition_can = False
-    pandas_connected = 0
-    panda_timeout = False
     started = False
 
     if self._diag is not None:
@@ -126,36 +203,16 @@ class DiagnosticMixin:
         if 'pandad' in proc.get('name', '').lower():
           started = ds.started if ds else False
 
-    panda_states = []
-    try:
-      sm = messaging.SubMaster(['pandaStates'])
-      sm.update(0)
-      if sm.seen['pandaStates']:
-        for ps in sm['pandaStates']:
-          if ps.pandaType != log.PandaState.PandaType.unknown:
-            pandas_connected += 1
-            ps_dict = {
-              'ignition_line': bool(ps.ignitionLine),
-              'ignition_can': bool(ps.ignitionCan),
-              'panda_type': str(ps.pandaType).split('.')[-1] if ps.pandaType else None,
-              # PandaState has no serial or temperature fields; keep the keys for the UI
-              'serial': None,
-              'voltage': ps.voltage,
-              'current': ps.current,
-              'temperature': None,
-              'faults': list(ps.faults) if ps.faults else [],
-            }
-            panda_states.append(ps_dict)
-            if ps.ignitionLine or ps.ignitionCan:
-              ignition_on = True
-            if ps.ignitionLine:
-              ignition_line = True
-            if ps.ignitionCan:
-              ignition_can = True
-      else:
-        panda_timeout = True
-    except Exception:
-      panda_timeout = True
+    # from the diagnostics loop: a SubMaster made here has received nothing yet when it is read
+    panda_states = [{
+      'ignition_line': ps['ignition_line'], 'ignition_can': ps['ignition_can'], 'panda_type': ps['type'],
+      'voltage': ps['voltage_v'], 'faults': ps['faults'],
+    } for ps in self._panda_states if ps['type'] != 'unknown']
+    pandas_connected = len(panda_states)
+    panda_timeout = not panda_states
+    ignition_line = any(ps['ignition_line'] for ps in panda_states)
+    ignition_can = any(ps['ignition_can'] for ps in panda_states)
+    ignition_on = ignition_line or ignition_can
 
     thermal_status = "unknown"
     thermal_blocking = False
@@ -170,7 +227,8 @@ class DiagnosticMixin:
       space_blocking = free_space_pct < 5 if free_space_pct else False
 
     try:
-      terms_accepted = self.params.get_bool("TermsAccepted")
+      terms_version = self.params.get("TermsVersion")
+      terms_accepted = terms_version is None or self.params.get("HasAcceptedTerms") == terms_version
     except Exception:
       terms_accepted = True
     terms_blocking = not terms_accepted

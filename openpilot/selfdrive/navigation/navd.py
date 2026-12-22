@@ -9,7 +9,8 @@ from openpilot.common.api import API_HOST, Api
 from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.navigation.helpers import latest_gps_source
+from openpilot.selfdrive.navigation.helpers import latest_position
+from openpilot.selfdrive.navigation.osrm import OSRM_HOST, osrm_params, osrm_to_mapbox
 from openpilot.selfdrive.navigation.route import along_path, local_meters
 
 REROUTE_DISTANCE = 25
@@ -17,6 +18,11 @@ MANEUVER_TRANSITION_THRESHOLD = 10
 REROUTE_COUNTER_MIN = 3
 ROUTE_RESEND_PERIOD = 10  # updates (seconds); a restarted mapsd gets the route within this
 RECOMPUTE_HOLD = 10  # updates (seconds) between route requests
+# a route made on the device (NavRouteOverride: PitStop's turns for the Tesla's own route) is used while it ends at
+# the destination and the car is on it; off it, navd routes online as usual
+OVERRIDE_END_DISTANCE = 200
+OVERRIDE_NEAR_DISTANCE = 50
+OVERRIDE_CHECK_PERIOD = 5  # updates (seconds) between looks for a new one
 
 
 def set_banner(instruction, banners, distance_to_maneuver):
@@ -49,21 +55,23 @@ class RouteEngine:
 
     self.recompute_hold = 0
     self.reroute_counter = 0
+    self.override_version = None
 
-    self.mapbox_token = os.environ.get("MAPBOX_TOKEN")
+    self.mapbox_token = os.environ.get("MAPBOX_TOKEN") or self.params.get("NavMapboxToken") or None
     self.api = Api(self.params.get("DongleId")) if self.mapbox_token is None else None
     self.mapbox_host = "https://api.mapbox.com" if self.mapbox_token is not None else API_HOST.rstrip('/') + '/v1/nav'
+    # comma's routing is a comma prime feature; without it (a 403) route with OpenStreetMap instead
+    self.use_osrm = False
 
   def update(self):
     self.sm.update(0)
 
-    source = latest_gps_source(self.sm)
-    if source is not None:
-      gps = self.sm[source]
-      self.last_position, self.last_bearing = (gps.longitude, gps.latitude), gps.bearingDeg
+    position = latest_position(self.sm)
+    if position is not None:
+      self.last_position, self.last_bearing = (position.longitude, position.latitude), position.bearing
     route = self.route
     try:
-      self.recompute_route(gps_ok=source is not None)
+      self.recompute_route(gps_ok=position is not None)
       self.send_instruction()
     except Exception:
       cloudlog.exception("navd.failed_to_compute")
@@ -87,6 +95,9 @@ class RouteEngine:
       return
 
     self.recompute_hold -= 1
+    if self.sm.frame % OVERRIDE_CHECK_PERIOD == 0 and self.override_changed():
+      self.recompute_hold = 0
+      self.step_idx = None
     if (self.should_recompute() or new_destination != self.nav_destination) and self.recompute_hold <= 0:
       self.recompute_hold = RECOMPUTE_HOLD
       self.calculate_route(new_destination)
@@ -96,36 +107,46 @@ class RouteEngine:
     assert self.last_position is not None
     cloudlog.warning(f"Calculating route {self.last_position} -> {destination}")
     self.nav_destination = destination
+    if self.use_override(destination):
+      return
 
     lang = self.params.get('LanguageSetting')
     if lang is not None:
       lang = lang.replace('main_', '')
 
-    token = self.mapbox_token
-    if self.api is not None:
-      token = self.api.get_token()
-
-    params = {
-      'access_token': token,
-      'geometries': 'geojson',
-      'overview': 'full',
-      'steps': 'true',
-      'banner_instructions': 'true',
-      'alternatives': 'false',
-      'language': lang,
-    }
-    if self.last_bearing is not None:
-      params['bearings'] = f"{(self.last_bearing + 360) % 360:.0f},90;"
-
     coords_str = ';'.join(f'{lon},{lat}' for lon, lat in (self.last_position, destination))
-    url = self.mapbox_host + '/directions/v5/mapbox/driving-traffic/' + coords_str
     try:
-      resp = requests.get(url, params=params, timeout=10)
+      if self.use_osrm:
+        resp = requests.get(f"{OSRM_HOST}/route/v1/driving/{coords_str}", params=osrm_params(self.last_bearing), timeout=10)
+      else:
+        token = self.mapbox_token
+        if self.api is not None:
+          token = self.api.get_token()
+
+        params = {
+          'access_token': token,
+          'geometries': 'geojson',
+          'overview': 'full',
+          'steps': 'true',
+          'banner_instructions': 'true',
+          'alternatives': 'false',
+          'language': lang,
+        }
+        if self.last_bearing is not None:
+          params['bearings'] = f"{(self.last_bearing + 360) % 360:.0f},90;"
+
+        url = self.mapbox_host + '/directions/v5/mapbox/driving-traffic/' + coords_str
+        resp = requests.get(url, params=params, timeout=10)
+        if resp.status_code == 403 and self.mapbox_token is None:
+          cloudlog.warning("comma navigation is not available on this device, routing with OpenStreetMap")
+          self.use_osrm = True
+          self.recompute_hold = 0
+          return self.calculate_route(destination)
       if resp.status_code != 200:
         cloudlog.event("API request failed", status_code=resp.status_code, text=resp.text, error=True)
       resp.raise_for_status()
 
-      r = resp.json()
+      r = osrm_to_mapbox(resp.json()) if self.use_osrm else resp.json()
       if len(r['routes']):
         self.route = r['routes'][0]['legs'][0]['steps']
         self.route_geometry = [np.array(step['geometry']['coordinates'], dtype=np.float64).reshape((-1, 2)) for step in self.route]
@@ -137,6 +158,34 @@ class RouteEngine:
     except requests.exceptions.RequestException:
       cloudlog.exception("failed to get route")
       self.clear_route()
+
+  def override_changed(self) -> bool:
+    override = self.params.get("NavRouteOverride")
+    return (override.get("version") if isinstance(override, dict) else None) != self.override_version
+
+  def use_override(self, destination) -> bool:
+    override = self.params.get("NavRouteOverride")
+    self.override_version = override.get("version") if isinstance(override, dict) else None
+    if not override:
+      return False
+    try:
+      end = override["destination"]
+      if np.linalg.norm(local_meters((end["longitude"], end["latitude"]), destination)) > OVERRIDE_END_DISTANCE:
+        return False
+      r = osrm_to_mapbox(override)
+      steps = r["routes"][0]["legs"][0]["steps"]
+      geometry = [np.array(step["geometry"]["coordinates"], dtype=np.float64).reshape((-1, 2)) for step in steps]
+    except (KeyError, IndexError, TypeError, ValueError):
+      cloudlog.exception("navd.bad_route_override")
+      return False
+    # start at the step the car is on, it may be part way along
+    off = [along_path(g, self.last_position)[1] if len(g) > 1 else np.inf for g in geometry]
+    nearest = int(np.argmin(off))
+    if off[nearest] > OVERRIDE_NEAR_DISTANCE:
+      return False
+    cloudlog.warning(f"Using the route made on the device ({override.get('source', 'unknown')}), {len(steps)} steps")
+    self.route, self.route_geometry, self.step_idx = steps, geometry, nearest
+    return True
 
   def send_instruction(self):
     msg = messaging.new_message('navInstruction', valid=True)
@@ -212,7 +261,7 @@ class RouteEngine:
 
 def main():
   pm = messaging.PubMaster(['navInstruction', 'navRoute'])
-  sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal'])
+  sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal', 'carStateSP'])
 
   rk = Ratekeeper(1.0)
   route_engine = RouteEngine(sm, pm)

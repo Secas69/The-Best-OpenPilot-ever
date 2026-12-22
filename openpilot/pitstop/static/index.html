@@ -16,31 +16,27 @@
       <button class="nav-btn" data-page="settings">Settings</button>
       <button class="nav-btn" data-page="models">Models</button>
       <button class="nav-btn" data-page="vehicle">Vehicle</button>
+      <button class="nav-btn" data-page="navigate">Navigate</button>
       <button class="nav-btn" data-page="maps">Maps</button>
       <button class="nav-btn" data-page="backup">Backups</button>
       <button class="nav-btn" data-page="params">Params</button>
       <button class="nav-btn" data-page="logs">Log <span id="nav-logs-badge" class="nav-err-badge hidden"></span></button>
       <a class="nav-btn" href="/docs" target="_blank">API</a>
+      <div class="nav-menu-tools">
+        <button class="nav-refresh-btn font-scale-btn" onclick="adjFont(-0.1)" title="Decrease font size">A−</button>
+        <button class="nav-refresh-btn font-scale-btn" onclick="adjFont(0.1)" title="Increase font size">A+</button>
+        <button class="nav-refresh-btn" onclick="resetWebUI()" title="Reset Web UI">&#128465;</button>
+      </div>
     </div>
     <div class="nav-refresh">
       <button class="nav-refresh-btn font-scale-btn" id="font-dec-btn" onclick="adjFont(-0.1)" title="Decrease font size">A−</button>
       <button class="nav-refresh-btn font-scale-btn" id="font-inc-btn" onclick="adjFont(0.1)" title="Increase font size">A+</button>
       <button class="nav-refresh-btn" id="theme-cycle-btn" onclick="cycleTheme()" title="Toggle theme">&#9775;</button>
       <button class="nav-refresh-btn" id="refresh-now-btn" onclick="refreshNow()" title="Refresh now">&#8635;</button>
-      <select id="refresh-interval-select" onchange="setAutoRefresh(this.value)">
-        <option value="0">Off</option>
-        <option value="0.5">0.5s</option>
-        <option value="1">1s</option>
-        <option value="2">2s</option>
-        <option value="5">5s</option>
-        <option value="10">10s</option>
-        <option value="15">15s</option>
-        <option value="20">20s</option>
-        <option value="custom">Custom…</option>
-      </select>
       <button class="nav-refresh-btn" id="reset-ui-btn" onclick="resetWebUI()" title="Reset Web UI">&#128465;</button>
     </div>
   </nav>
+  <div id="conn-banner" class="conn-banner hidden" role="status" aria-live="polite"></div>
 
   <div id="web-version-banner" onclick="location.reload(true)" style="
     cursor:pointer;text-align:center;padding:6px 12px;font-size:0.8rem;font-weight:600;
@@ -50,7 +46,8 @@
   <main id="main">
     <div id="page-dashboard" class="page active">
       <h1>Dashboard</h1>
-      <div class="cards">
+      <div class="dash-strip" id="dash-strip"></div>
+      <div class="cards dash-masonry">
         <div class="card" id="card-device">
           <h3>Interceptor</h3>
           <div class="card-body">Loading...</div>
@@ -91,6 +88,12 @@
           <h3>Sunnylink</h3>
           <div class="card-body">Loading...</div>
         </div>
+      </div>
+      <div class="cards">
+        <div class="card card-wide" id="card-health">
+          <h3>System Health <span id="health-summary-badge"></span></h3>
+          <div class="card-body">Loading...</div>
+        </div>
         <div class="card card-wide" id="card-diag">
           <h3>Services <span id="diag-summary-badge"></span></h3>
           <div class="card-body">Loading...</div>
@@ -108,18 +111,10 @@
 
     <div id="page-vehicle" class="page">
       <h1>Vehicle</h1>
-      <p class="page-desc">Fingerprint and platform selection</p>
-      <div class="construction-banner"><span>&#9888; Under Construction &#9888;</span></div>
+      <p class="page-desc">What car this is, what openpilot can do with it, and whether the driving side is ready</p>
       <div id="vehicle-content">
-        <div class="vehicle-current" id="vehicle-current">
-          <div class="vehicle-status-card">
-            <div class="vehicle-status-header">
-              <span class="vehicle-name" id="vehicle-name">Loading...</span>
-              <span class="vehicle-status-badge" id="vehicle-status-badge"></span>
-            </div>
-            <div class="vehicle-status-details" id="vehicle-status-details"></div>
-            <div class="vehicle-actions" id="vehicle-actions"></div>
-          </div>
+        <div id="vehicle-current">
+          <div class="vh-hero" id="vh-hero"><div class="vh-loading">Loading...</div></div>
         </div>
         <div class="vehicle-selector" id="vehicle-selector" style="display:none">
           <div class="vehicle-selector-header">
@@ -132,21 +127,32 @@
           </div>
           <div class="vehicle-list" id="vehicle-list"></div>
         </div>
-        <div class="vehicle-legend">
-          <div class="legend-item"><span class="legend-dot" style="background:var(--green)"></span> Auto-detected</div>
-          <div class="legend-item"><span class="legend-dot" style="background:var(--accent)"></span> Manual selection</div>
-          <div class="legend-item"><span class="legend-dot" style="background:var(--orange)"></span> Unrecognized</div>
+
+        <div class="vh-section-head">
+          <h2>Drive-side diagnostics</h2>
+          <span class="vh-live" id="vh-live"></span>
         </div>
-        <div class="fingerprint-section">
-          <h3>Fingerprinting Troubleshooting</h3>
-          <div class="fp-tree" id="fp-tree"></div>
-          <div class="fingerprint-workflow" id="fingerprint-workflow"></div>
+        <div class="vh-ready" id="vh-ready"></div>
+
+        <div id="vh-body-section" style="display:none">
+          <div class="vh-section-head">
+            <h2>From the car</h2>
+            <span class="vh-live" id="vh-body-live"></span>
+          </div>
+          <div class="vh-caps vhb-grid" id="vh-body"></div>
         </div>
-        <div class="ignition-section">
-          <h3>Ignition Troubleshooting</h3>
+
+        <div class="vh-section-head"><h2>Capabilities</h2></div>
+        <div class="vh-caps" id="vh-caps"></div>
+
+        <div class="vh-section-head"><h2>Fingerprint</h2></div>
+        <div class="vh-fp" id="vh-fp"></div>
+
+        <details class="vh-ign">
+          <summary>Ignition troubleshooting</summary>
           <div class="fp-tree" id="ignition-tree"></div>
           <div class="ignition-workflow" id="ignition-workflow"></div>
-        </div>
+        </details>
       </div>
     </div>
 
@@ -188,10 +194,95 @@
       </div>
     </div>
 
+    <div id="page-navigate" class="page nv-page">
+      <div class="nv" id="nv">
+        <div class="nv-map" id="nav-map"></div>
+        <div class="nv-map-msg" id="nv-map-msg" hidden></div>
+        <div class="nv-top">
+          <button class="nv-pill" id="nv-tesla-pill" onclick="nvOpen('settings')">Tesla</button>
+          <div class="nv-top-gap"></div>
+          <button class="nv-fab" id="nv-recenter" onclick="nvRecenter()" aria-label="Show the car" title="Show the car">&#10148;</button>
+        </div>
+        <section class="nv-panel" id="nv-panel" data-snap="mid" aria-label="Navigation">
+          <div class="nv-grip" id="nv-grip" role="button" tabindex="0" aria-label="Resize the panel"><span></span></div>
+          <div class="nv-scroll" id="nv-scroll">
+            <div id="nv-notice"></div>
+            <div class="nv-view" id="nv-view-home">
+              <div id="nv-trip"></div>
+              <div id="nv-car"></div>
+              <div class="nv-search">
+                <span class="nv-search-icon" aria-hidden="true">&#9906;</span>
+                <input type="search" id="nav-search" placeholder="Street, coordinates or a map link" enterkeyhint="search" autocomplete="off"
+                       oninput="nvSearchSoon()" onkeydown="if(event.key==='Enter')nvSearch(false)">
+                <button class="nv-search-clear" id="nv-search-clear" onclick="nvClearSearch()" aria-label="Clear the search" hidden>&#10005;</button>
+              </div>
+              <div id="nv-results"></div>
+              <div id="nv-places"></div>
+            </div>
+            <div class="nv-view" id="nv-view-place" hidden></div>
+            <div class="nv-view" id="nv-view-settings" hidden></div>
+          </div>
+        </section>
+      </div>
+    </div>
+
     <div id="page-cockpit" class="page">
-      <h1>Cockpit</h1>
-      <div class="construction-banner"><span>&#9888; Under Construction &#9888;</span></div>
+      <div class="ck-head">
+        <h1>Cockpit</h1>
+        <span class="ck-chip" id="ck-status">—</span>
+        <span class="ck-chip ck-chip-clock" id="ck-clock">--:--:--</span>
+      </div>
+
+      <section class="ck-bezel">
+        <i class="ck-screw tl"></i><i class="ck-screw tr"></i><i class="ck-screw bl"></i><i class="ck-screw br"></i>
+        <div class="ck-eicas" id="ck-eicas"><span class="ck-eicas-msg">NO MESSAGES</span></div>
+        <div class="ck-instruments">
+          <figure class="ck-inst"><canvas id="ck-i-speed"></canvas><figcaption>SPEED</figcaption></figure>
+          <figure class="ck-inst"><canvas id="ck-i-steer"></canvas><figcaption>STEERING</figcaption></figure>
+          <figure class="ck-inst"><canvas id="ck-i-g"></canvas><figcaption>G-METER</figcaption></figure>
+          <figure class="ck-inst"><canvas id="ck-i-lead"></canvas><figcaption>TRAFFIC</figcaption></figure>
+        </div>
+        <div class="ck-annunciators" id="ck-ann"></div>
+      </section>
+
+      <section class="ck-summary" id="ck-summary"></section>
+
+      <section class="ck-charts-wrap">
+        <div class="ck-charts-bar">
+          <span class="ck-charts-title" id="ck-charts-title">Current drive</span>
+          <div class="ck-seg" id="ck-window">
+            <button data-w="60">1 min</button><button data-w="300" class="on">5 min</button>
+            <button data-w="900">15 min</button><button data-w="0">Drive</button>
+          </div>
+        </div>
+        <div id="ck-charts"></div>
+      </section>
+
+      <h2 class="ck-systems-title">Systems</h2>
       <div class="cards">
+        <div class="card ck-cam-card" id="card-cockpit-cameras">
+          <h3>Cameras <button class="btn btn-sm" id="ck-cam-toggle" onclick="ckCamToggle()">Show cameras</button></h3>
+          <div class="card-body">
+            <p class="ck-cam-note" id="ck-cam-note">Off. Tap Show cameras to see the front, wide and inside cameras.</p>
+            <div class="ck-cam-grid" id="ck-cam-grid" hidden>
+            <figure class="ck-cam" data-cam="road">
+              <img alt="Front camera">
+              <span class="ck-cam-msg">Loading</span>
+              <figcaption><span>Front</span><button class="btn btn-sm" onclick="ckCamFull(this)">Full screen</button></figcaption>
+            </figure>
+            <figure class="ck-cam" data-cam="wide">
+              <img alt="Wide camera">
+              <span class="ck-cam-msg">Loading</span>
+              <figcaption><span>Wide</span><button class="btn btn-sm" onclick="ckCamFull(this)">Full screen</button></figcaption>
+            </figure>
+            <figure class="ck-cam" data-cam="driver">
+              <img alt="Inside camera">
+              <span class="ck-cam-msg">Loading</span>
+              <figcaption><span>Inside</span><button class="btn btn-sm" onclick="ckCamFull(this)">Full screen</button></figcaption>
+            </figure>
+            </div>
+          </div>
+        </div>
         <div class="card" id="card-cockpit-speeds">
           <h3>Speeds</h3>
           <div class="card-body">Loading...</div>
@@ -228,41 +319,40 @@
         </div>
         <span id="settings-search-count"></span>
       </div>
+      <nav id="settings-nav" class="settings-nav" aria-label="Settings sections"></nav>
       <div id="settings-panels">Loading settings...</div>
     </div>
 
     <div id="page-models" class="page">
-      <h1>Model Manager</h1>
+      <h1>Driving models</h1>
 
-      <div class="model-active-card" id="model-active">
-        <div class="row"><span class="label">Active Model</span><span class="value" id="active-model-name">—</span></div>
-        <div class="row"><span class="label">Source</span><span class="value" id="active-model-source">—</span></div>
-        <div class="row"><span class="label">Runner</span><span class="value" id="active-model-runner">—</span></div>
-        <div class="row"><span class="label">Generation</span><span class="value" id="active-model-gen">—</span></div>
-        <div class="row"><span class="label">Environment</span><span class="value" id="active-model-env">—</span></div>
-      </div>
+      <div id="models-offroad-banner"></div>
+      <p class="mdl-driver" id="model-driver"></p>
+      <div class="model-slots" id="model-slots" role="tablist" aria-label="Model size"></div>
 
       <div class="model-download-progress hidden" id="model-dl-progress">
-        <h3>Downloading: <span id="dl-bundle-name">...</span></h3>
+        <h3><span id="dl-title">Downloading</span>: <span id="dl-bundle-name">...</span></h3>
         <div id="dl-progress-items"></div>
+        <p class="dl-note" id="dl-note"></p>
         <div class="dl-actions">
-          <button class="btn btn-danger btn-sm" onclick="cancelDownload()">Cancel</button>
+          <button class="btn btn-primary hidden" id="dl-retry-btn" onclick="retryDownload()">Try again</button>
+          <button class="btn btn-danger" id="dl-cancel-btn" onclick="cancelDownload()">Cancel</button>
         </div>
       </div>
 
-      <div class="model-toolbar">
-        <button class="btn btn-sm" onclick="refreshModelList()">Refresh</button>
-        <button class="btn btn-sm btn-danger" id="model-clear-cache-btn" onclick="clearModelCache()">Clear Cache</button>
-        <button class="btn btn-sm" id="model-use-default-btn" onclick="selectDefaultModel()">Use Default</button>
-        <span id="model-cache-size"></span>
-      </div>
-
+      <div class="mdl-bar" id="model-bar"></div>
       <div class="search-wrap search-wrap--full">
         <input type="text" id="model-search" placeholder="Search models…" oninput="filterModels()">
         <button class="search-clear" id="model-search-clear" onclick="clearModelSearch()" title="Clear search">&#10005;</button>
       </div>
+      <div class="mdl-active" id="model-active-filters"></div>
 
       <div id="model-list"></div>
+
+      <div class="model-toolbar">
+        <button class="btn" onclick="refreshModelList()">Refresh list</button>
+        <button class="btn btn-danger" id="model-clear-cache-btn" onclick="clearModelCache()">Delete unused downloads</button>
+      </div>
     </div>
 
     <div id="page-params" class="page">
@@ -320,6 +410,25 @@
   <div id="toast" class="toast hidden"></div>
   <div id="modal-container"></div>
 
-  <script src="app.js"></script>
+  <!-- order matters: core first, main last -->
+  <script src="js/core.js"></script>
+  <script src="js/live.js"></script>
+  <script src="js/dashboard.js"></script>
+  <script src="js/cockpit.js"></script>
+  <script src="js/cockpit_live.js"></script>
+  <script src="js/cockpit_cameras.js"></script>
+  <script src="js/settings.js"></script>
+  <script src="js/models.js"></script>
+  <script src="js/vehicle.js"></script>
+  <script src="js/vehicle_body.js"></script>
+  <script src="js/maps.js"></script>
+  <script src="js/params.js"></script>
+  <script src="js/backup.js"></script>
+  <script src="js/logs.js"></script>
+  <script src="js/theme.js"></script>
+  <script src="js/nav_map.js"></script>
+  <script src="js/navigate.js"></script>
+  <script src="js/egg.js"></script>
+  <script src="js/main.js"></script>
 </body>
 </html>

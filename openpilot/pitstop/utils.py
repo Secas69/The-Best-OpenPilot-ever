@@ -6,27 +6,26 @@ import os
 from openpilot.common.params import ParamKeyType
 
 from .constants import STATIC_DIR
+from .base import PitStopBase
 
 logger = logging.getLogger("pitstop")
 
 
-from openpilot.common.params import Params
-class UtilMixin:
-  params: Params
+class UtilMixin(PitStopBase):
 
   @staticmethod
   def _hash_static():
     h = hashlib.md5()
-    for f in ('app.js', 'index.html', 'style.css'):
-      p = os.path.join(STATIC_DIR, f)
-      try:
-        with open(p, 'rb') as fh:
-          h.update(fh.read())
-      except FileNotFoundError:
-        pass
+    for root, dirs, files in os.walk(STATIC_DIR):
+      dirs.sort()
+      for f in sorted(files):
+        if f.endswith(('.js', '.html', '.css')):
+          with open(os.path.join(root, f), 'rb') as fh:
+            h.update(fh.read())
     return h.hexdigest()[:8]
 
-  def _param_to_str(self, raw) -> str:
+  @staticmethod
+  def _param_to_str(raw) -> str:
     if isinstance(raw, bool):
       return "1" if raw else "0"
     if isinstance(raw, bytes):
@@ -38,41 +37,48 @@ class UtilMixin:
     return str(raw) if raw is not None else ""
 
   def _smart_put(self, key: str, str_value: str):
+    """Store a value sent as text with the param's declared type, the way sunnylink's saveParams does."""
     try:
-      current = self.params.get(key)
+      ptype = self.params.get_type(key)
     except Exception as e:
       raise ValueError(f"Unknown param '{key}'") from e
 
     sv = str(str_value)
-    if isinstance(current, bool) or (current is None and sv in ("0", "1")):
-      self.params.put_bool(key, sv in ("1", "true", "yes"))
-      logger.debug(f"[PARAM] {key} -> bool({sv in ('1', 'true', 'yes')})")
-    elif isinstance(current, int):
-      self.params.put(key, int(sv))
-      logger.debug(f"[PARAM] {key} -> int({sv})")
-    elif isinstance(current, float):
+    # an empty value means back to default, e.g. the Default option of TorqueControlTune
+    if sv == "" and ptype in (ParamKeyType.FLOAT, ParamKeyType.INT, ParamKeyType.BOOL):
+      self.params.remove(key)
+      logger.debug(f"[PARAM] {key} -> removed")
+    elif ptype == ParamKeyType.BOOL:
+      self.params.put_bool(key, sv.lower() in ("1", "true", "yes", "on"))
+    elif ptype == ParamKeyType.INT:
+      self.params.put(key, int(float(sv)))
+    elif ptype == ParamKeyType.FLOAT:
       self.params.put(key, float(sv))
-      logger.debug(f"[PARAM] {key} -> float({sv})")
-    elif isinstance(current, (dict, list)):
+    elif ptype == ParamKeyType.JSON:
       self.params.put(key, json.loads(sv))
-      logger.debug(f"[PARAM] {key} -> json({sv})")
-    elif isinstance(current, bytes):
+    elif ptype == ParamKeyType.BYTES:
       self.params.put(key, sv.encode("utf-8"))
-      logger.debug(f"[PARAM] {key} -> bytes({sv})")
-    elif current is None:
-      ptype = self.params.get_type(key)
-      if ptype == ParamKeyType.FLOAT:
-        self.params.put(key, float(sv))
-        logger.debug(f"[PARAM] {key} -> float({sv}) (type=FLOAT)")
-      elif ptype == ParamKeyType.INT:
-        self.params.put(key, int(sv))
-        logger.debug(f"[PARAM] {key} -> int({sv}) (type=INT)")
-      elif ptype == ParamKeyType.BOOL:
-        self.params.put_bool(key, sv in ("1", "true", "yes"))
-        logger.debug(f"[PARAM] {key} -> bool({sv in ('1', 'true', 'yes')}) (type=BOOL)")
-      else:
-        self.params.put(key, sv)
-        logger.debug(f"[PARAM] {key} -> str({sv}) (type=other)")
     else:
       self.params.put(key, sv)
-      logger.debug(f"[PARAM] {key} -> str({sv}) (fallback)")
+    self._bump_params_version()
+
+  def _bump_params_version(self) -> None:
+    """sunnylink's saveParams bumps this so its app notices changed settings; do the same for changes made here."""
+    try:
+      self.params.put("ParamsVersion", int(self.params.get("ParamsVersion") or 0) + 1)
+    except Exception:
+      logger.debug("ParamsVersion not bumped", exc_info=True)
+
+  def _setting_default(self, key: str) -> str | None:
+    """What a setting reads when it was never written: the declared default, off for a toggle without one."""
+    raw = self.params.get_default_value(key)
+    if raw is None and self.params.get_type(key) == ParamKeyType.BOOL:
+      raw = False
+    return None if raw is None else self._param_to_str(raw)
+
+  def _setting_value(self, key: str) -> str | None:
+    """A setting as the settings page shows it: the stored value, else the default (as sunnylink's getParams)."""
+    raw = self.params.get(key)
+    if raw is None:
+      raw = self.params.get_default_value(key)
+    return None if raw is None else self._param_to_str(raw)

@@ -14,13 +14,11 @@ TEMP_HYSTERESIS = 5.
 
 
 def chestnut_bundle_active(params, model_active, model_loading, offroad) -> bool:
-  # mirrors selfdrive/ui/sunnypilot/ui_state.py's model_runner_tinygrad fallback: a downloaded
-  # bundle (picked via pitstop) runs on the chestnut just the same as the default compiled
-  # model, so the offroad alerts below shouldn't nag about the literal default file existing
-  # when a perfectly good alternate model is already active.
+  # a downloaded tinygrad bundle runs on the chestnut just like the default compiled model,
+  # so the offroad alerts shouldn't complain that the default file is missing
   source = get_active_source(chestnut=True, chestnut_active=model_active, chestnut_loading=model_loading, offroad=offroad)
   active_bundle = params.get(ACTIVE_BUNDLE_KEYS[source])
-  return isinstance(active_bundle, dict) and active_bundle.get("runner") == "tinygrad"
+  return active_bundle is not None and active_bundle.get("runner") == "tinygrad"
 
 
 class ChestnutStatus:
@@ -37,6 +35,7 @@ class ChestnutStatus:
     self.model_attempted = False
     self.model_failed = False
     self.overheated = False
+    self.overheated_exported = False
     self.usb_seen = False
     self.usb_failed = False
 
@@ -120,7 +119,8 @@ class ChestnutStatus:
     set_alert("Offroad_ChestnutModelError", self.model_failed and not (missing or self.pcie_failed))
     set_alert("Offroad_ChestnutUncompiled", offroad and firmware_ok and not chestnut_compiled() and not bundle_active)
     set_alert("Offroad_ChestnutUpdateFailed", offroad and firmware_failed)
-    # bridges self.overheated's hysteresis-aware latch to pitstop, which otherwise
-    # has no way to apply the same GPU_TEMP_LIMIT/TEMP_HYSTERESIS logic itself
-    params.put_bool("ChestnutOverheated", self.overheated)
+    # exports the hysteresis-aware latch to pitstop; on change only, this runs every hardwared loop
+    if self.overheated != self.overheated_exported:
+      params.put_bool("ChestnutOverheated", self.overheated)
+      self.overheated_exported = self.overheated
     self.offroad = offroad

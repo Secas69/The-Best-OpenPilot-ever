@@ -48,12 +48,6 @@ class DeveloperLayoutSP(DeveloperLayout):
                                                      "and even make some edits on some files from your browser. " +
                                                      "Requires you to connect to your comma locally via its IP address."), param="EnableCopyparty")
 
-    self.enable_pitstop_toggle = toggle_item_sp(tr("PitStop Service"),
-                                                tr("PitStop is a local web UI for managing openpilot settings, " +
-                                                   "viewing device info, browsing params, creating backups, and sending CAN signals. " +
-                                                   "Accessible at http://<device-ip>/ from any browser on your local network."),
-                                                param="PitStopEnabled")
-
     self.prebuilt_toggle = toggle_item_sp(tr("Quickboot Mode"), "", param="QuickBootToggle", callback=self._on_prebuilt_toggled)
 
     self.disable_update_gate_toggle = toggle_item_sp(
@@ -63,6 +57,12 @@ class DeveloperLayoutSP(DeveloperLayout):
       param="DisableUpdateGate", callback=self._on_disable_update_gate_toggled)
 
     self.error_log_btn = button_item(tr("Error Log"), tr("VIEW"), tr("View the error log for sunnypilot crashes."), callback=self._on_error_log_clicked)
+
+    self.enable_pitstop_toggle = toggle_item_sp(tr("PitStop Service"),
+                                                tr("PitStop is a local web UI for managing openpilot settings, " +
+                                                   "viewing device info, browsing params, creating backups, and sending CAN signals. " +
+                                                   "Accessible at http://<device-ip>/ from any browser on your local network."),
+                                                param="PitStopEnabled")
 
     self.items: list = [self.show_advanced_controls, self.enable_github_runner_toggle, self.enable_copyparty_toggle, self.enable_pitstop_toggle,
                          self.prebuilt_toggle, self.disable_update_gate_toggle, self.error_log_btn,]
