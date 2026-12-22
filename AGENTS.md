@@ -18,8 +18,9 @@ overrides these rules; everything else here applies on both branches (`master` a
     parameters and vehicle tests belong there.
   - `panda` -> https://github.com/Secas69/panda branch `f4` (sunnypilot/panda plus xnor's F4 panda
     support: restored stm32f4 target, F4 MCU config and the H7-only relay readback check).
-  - All other submodules are upstream (sunnypilot/msgq, commaai/rednose, commaai/teleoprtc,
-    sunnypilot/tinygrad, sunnypilot/neural-network-data).
+  - All other submodules are upstream (commaai/rednose, commaai/teleoprtc,
+    sunnypilot/tinygrad, sunnypilot/neural-network-data); `msgq` points at the `Secas69/msgq` fork
+    (commaai/msgq at `5ec72fdd`, only needed until sunnypilot syncs its mirror).
 - Fork code in this repository:
   - `openpilot/sunnypilot/selfdrive/controls/lib/speed_limit_controller/` - FrogPilot Speed Limit
     Controller port (`dev`)
@@ -102,7 +103,7 @@ overrides these rules; everything else here applies on both branches (`master` a
   (`openpilot/sunnypilot/speed_limit_reader/assets/models/`) and the driver monitoring model
   (`openpilot/selfdrive/modeld/models/dmonitoring_model_tinygrad.pkl`) are plain blobs on purpose, the LFS
   download endpoint is a read-only mirror.
-- Licences: keep attribution and `openpilot/sunnypilot/speed_limit_reader/assets/models/NOTICE.md` intact.
+- Licenses: keep attribution and `openpilot/sunnypilot/speed_limit_reader/assets/models/NOTICE.md` intact.
   The sign-reader weights are CC BY-NC-SA 4.0 (non-commercial); the FrogPilot SLC port is MIT.
 - Do not run destructive device commands (delete `/data`, flash, `op fork`, factory reset) without explicit
   user approval.

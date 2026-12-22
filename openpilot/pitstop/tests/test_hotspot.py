@@ -112,6 +112,10 @@ class TestMetered(unittest.TestCase):
     with mock.patch.object(extra_settings, "networkd_state", return_value=fake_state(ssid="weedle-abcd")):
       self.assertEqual({"wifi": None, "metered": None}, extra_settings.get_wifi_metered())
 
+  def test_disconnected(self):
+    with mock.patch.object(extra_settings, "networkd_state", return_value=fake_state(active=False, ssid="HomeWifi", connected=False)):
+      self.assertEqual({"wifi": None, "metered": None}, extra_settings.get_wifi_metered())
+
   def test_set(self):
     calls = []
     with mock.patch.object(extra_settings, "networkd_state", return_value=fake_state(active=False, ssid="HomeWifi")), \

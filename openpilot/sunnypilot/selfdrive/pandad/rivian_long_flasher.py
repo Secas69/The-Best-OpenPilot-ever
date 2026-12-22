@@ -76,14 +76,15 @@ def _flash_panda(panda: Panda) -> None:
   cloudlog.info(f"Successfully flashed xnor's Rivian Longitudinal Upgrade Kit: {panda.get_usb_serial()}")
 
 
-def flash_rivian_long(panda_serials: list[str]) -> None:
+def flash_rivian_long(panda_serials: list[str]) -> set[str]:
+  handled: set[str] = set()
   if not os.path.isfile(FW_PATH):
     cloudlog.error(f"Rivian longitudinal upgrade firmware not found at {FW_PATH}")
-    return
+    return handled
 
   if not _is_rivian():
     cloudlog.info("Not a Rivian, skipping longitudinal upgrade...")
-    return
+    return handled
 
   # only check USB connected pandas, internal panda uses SPI and is never an external panda
   usb_serials = set(Panda.usb_list())
@@ -91,15 +92,18 @@ def flash_rivian_long(panda_serials: list[str]) -> None:
     if serial not in usb_serials:
       continue
     panda = Panda(serial)
-    # only flash external black pandas (HW_TYPE_BLACK = 0x03)
-    if panda.get_type() == b'\x03' and not panda.is_internal():
-      try:
-        _flash_panda(panda)
-      except Exception:
-        cloudlog.exception(f"Failed to flash xnor's Rivian Longitudinal Upgrade Kit: {serial}")
-    panda.close()
+    try:
+      # only flash external black pandas (HW_TYPE_BLACK = 0x03)
+      if panda.get_type() == b'\x03' and not panda.is_internal():
+        handled.add(serial)
+        try:
+          _flash_panda(panda)
+        except Exception:
+          cloudlog.exception(f"Failed to flash xnor's Rivian Longitudinal Upgrade Kit: {serial}")
+    finally:
+      panda.close()
 
-  return
+  return handled
 
 
 if __name__ == '__main__':

@@ -6,7 +6,7 @@ import time
 import signal
 import subprocess
 
-from panda import Panda, PandaDFU, PandaProtocolMismatch, McuType, FW_PATH
+from panda import Panda, PandaDFU, PandaProtocolMismatch, FW_PATH
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
 from openpilot.common.hardware import HARDWARE
@@ -15,14 +15,14 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.selfdrive.pandad.rivian_long_flasher import flash_rivian_long
 
 
-def get_expected_signature() -> bytes:
-  fn = os.path.join(FW_PATH, McuType.H7.config.app_fn)
+def get_expected_signature(panda: Panda) -> bytes:
+  fn = os.path.join(FW_PATH, panda.get_mcu_type().config.app_fn)
   return Panda.get_signature_from_firmware(fn)
 
 def check_panda_support(panda: Panda) -> bool:
   return panda.get_type() in Panda.SUPPORTED_DEVICES
 
-def flash_panda(panda_serial: str) -> Panda:
+def flash_panda(panda_serial: str, skip_firmware: bool = False) -> Panda:
   try:
     panda = Panda(panda_serial)
   except PandaProtocolMismatch:
@@ -35,7 +35,11 @@ def flash_panda(panda_serial: str) -> Panda:
     cloudlog.warning(f"Panda {panda_serial} is not supported (hw_type: {panda.get_type()}), skipping flash...")
     return panda
 
-  fw_signature = get_expected_signature()
+  if skip_firmware:
+    # xnor's Rivian long kit runs its own F4 firmware, don't overwrite it with stock firmware
+    return panda
+
+  fw_signature = get_expected_signature(panda)
   internal_panda = panda.is_internal()
 
   panda_version = "bootstub" if panda.bootstub else panda.get_version()
@@ -116,12 +120,12 @@ def main() -> None:
       cloudlog.info(f"{len(panda_serials)} panda(s) found, connecting - {panda_serials}")
 
       # custom flasher for xnor's Rivian Longitudinal Upgrade Kit
-      flash_rivian_long(panda_serials)
+      rivian_serials = flash_rivian_long(panda_serials)
 
-      # Flash pandas
+      # Flash pandas (the Rivian long kit's own F4 firmware is kept by flash_rivian_long)
       pandas: list[Panda] = []
       for serial in panda_serials:
-        pandas.append(flash_panda(serial))
+        pandas.append(flash_panda(serial, skip_firmware=serial in rivian_serials))
 
       # Ensure internal panda is present if expected
       internal_pandas = [panda for panda in pandas if panda.is_internal()]

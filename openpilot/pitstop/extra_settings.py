@@ -66,7 +66,7 @@ def active_wifi_connection(state: dict | None = None) -> str | None:
   state = networkd_state() if state is None else state
   if state is None:
     raise OSError("networkd is not running")
-  if state.get("hotspot"):
+  if state.get("hotspot") or not state.get("connected"):
     return None
   ssid = state.get("ssid")
   return ssid if isinstance(ssid, str) and ssid else None

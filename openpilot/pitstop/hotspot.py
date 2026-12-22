@@ -31,13 +31,26 @@ def tethering_ssid() -> str:
   return ssid
 
 
-def request_networkd(*request) -> None:
-  """One request to networkd's socket"""
+def request_networkd(*request, timeout: float = 2.) -> dict:
+  """Send one request to networkd's socket and wait until it has been handled (the state's seen counter advanced)"""
   sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
   try:
-    sock.settimeout(2.)
+    sock.settimeout(timeout)
     sock.connect(str(networkd.SOCKET))
     sock.send(json.dumps(request).encode())
+    while True:
+      try:
+        data = sock.recv(1 << 20)
+      except TimeoutError:
+        raise OSError("networkd did not answer") from None
+      if not data:
+        raise OSError("networkd closed the connection")
+      try:
+        state = json.loads(data)
+      except ValueError:
+        continue
+      if isinstance(state, dict) and state.get("seen", 0) >= 1:
+        return state
   finally:
     sock.close()
 

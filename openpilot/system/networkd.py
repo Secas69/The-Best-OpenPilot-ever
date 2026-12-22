@@ -417,7 +417,13 @@ def start_hotspot(share: bool, ip: str = HOTSPOT_IP) -> subprocess.Popen | None:
   if share:
     run("sysctl", "net.ipv4.ip_forward=1")
   net = ipaddress.IPv4Interface(f"{ip}/24").network
+  gateway = ipaddress.IPv4Address(ip)
   first, last = net.network_address + 2, net.broadcast_address - 1
+  # never hand out the gateway's own address to a client
+  if gateway == first:
+    first += 1
+  if gateway == last:
+    last -= 1
   return subprocess.Popen(["dnsmasq", "--keep-in-foreground", "--conf-file=/dev/null", "--bind-interfaces", f"--interface={IFACE}", "--except-interface=lo",
                            "--no-ping", "--clear-on-reload", f"--dhcp-range={first},{last},1h", f"--dhcp-leasefile={RUN}/dnsmasq.leases",
                            "--dhcp-authoritative",  # phones ask for the address they had before we rebooted, and wait long if nobody says yes
@@ -695,6 +701,8 @@ class Networkd:
     if cp is None:
       cp = new_keyfile(ssid or "weedle", self.hotspot_password, hotspot=True)
       path = f"{KEYFILE_DIR}/{cp['connection']['uuid']}.nmconnection"
+    if "ipv4" not in cp:
+      cp["ipv4"] = {"method": "shared", "never-default": "true"}
     cp["ipv4"]["address1"] = f"{addr.ip}/24"
     write_keyfile(cp, path)
     old, self.hotspot_ip = self.hotspot_ip, str(addr.ip)
@@ -707,6 +715,8 @@ class Networkd:
       raise ValueError("bad hotspot password")
     old = [path for path, cp in read_keyfiles() if cp is not None and is_hotspot(cp)]
     cp = new_keyfile(ssid, password, hotspot=True)
+    # keep a custom hotspot gateway from this session in the persisted keyfile
+    cp["ipv4"]["address1"] = f"{self.hotspot_ip}/24"
     # over the oldest, and newer than the others also when the clock is behind: if the power goes now, it's the old password or this one
     used = max([int(time.time()), *(int(os.path.getmtime(path)) + 1 for path in old)])  # noqa: TID251
     write_keyfile(cp, old.pop(0) if old else f"{KEYFILE_DIR}/{cp['connection']['uuid']}.nmconnection", used)

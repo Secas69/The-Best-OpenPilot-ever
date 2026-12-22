@@ -8,8 +8,10 @@
 
 void pandad_main_thread(std::vector<std::string> serials);
 
-// deprecated devices
+// white/black (F4) pandas are supported again by xnor's stm32f4 target; keep them in so the firmware check does not skip them
 static const std::vector<cereal::PandaState::PandaType> SUPPORTED_PANDA_TYPES = {
+  cereal::PandaState::PandaType::WHITE_PANDA,
+  cereal::PandaState::PandaType::BLACK_PANDA,
   cereal::PandaState::PandaType::RED_PANDA,
   cereal::PandaState::PandaType::TRES,
   cereal::PandaState::PandaType::CUATRO,

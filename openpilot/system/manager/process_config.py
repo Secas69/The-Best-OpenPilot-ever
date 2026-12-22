@@ -255,9 +255,6 @@ procs += [
 
   PythonProcess("gps_fuser", "openpilot.sunnypilot.selfdrive.locationd.gps_fuser", only_onroad),
 
-  # pitstop
-  PythonProcess("pitstop", "openpilot.pitstop.server", use_pitstop),
-
   # GitHub Actions runner for on-device CI, offroad only; does nothing unless one is set up (see openpilot/system/ci_runner.py)
   PythonProcess("ci_runner", "openpilot.system.ci_runner", ci_runner),
 ]
