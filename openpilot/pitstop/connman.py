@@ -72,7 +72,7 @@ def hotspot_rules(enabled: bool, ip: str = HOTSPOT_IP, subnet: str = HOTSPOT_SUB
   if enabled:
     rules.append(["-s", subnet, "-d", CONNMAN_PIN_IP, "-p", "tcp", "--dport", str(EXTERNAL_PORT),
                   "-j", "REDIRECT", "--to-ports", str(PORT)])
-    # only the query for the check's name, every other lookup still goes to NetworkManager's dnsmasq
+    # only the query for the check's name, every other lookup still goes to networkd's dnsmasq
     rules.append(["-s", subnet, "-p", "udp", "--dport", "53", "-m", "string", "--algo", "bm", "--icase",
                   "--hex-string", _qname_hex(CONNMAN_HOST), "-j", "REDIRECT", "--to-ports", str(CONNMAN_DNS_PORT)])
   # pitstop's own :80 redirect has no destination, so without this every hotspot client's web traffic landed on pitstop
@@ -80,9 +80,10 @@ def hotspot_rules(enabled: bool, ip: str = HOTSPOT_IP, subnet: str = HOTSPOT_SUB
   return rules
 
 
-def apply_hotspot_rules(enabled: bool) -> None:
+def apply_hotspot_rules(enabled: bool, ip: str | None = None, subnet: str | None = None) -> None:
   """Rebuild the chain from scratch, jumped to ahead of pitstop's own redirect. Run again when the hotspot's gateway changes."""
-  ip, subnet = hotspot_address()
+  if ip is None or subnet is None:
+    ip, subnet = hotspot_address()
   subprocess.run(IPTABLES + ["-N", CHAIN], capture_output=True)
   subprocess.run(IPTABLES + ["-F", CHAIN], capture_output=True)
   for rule in hotspot_rules(enabled, ip, subnet):

@@ -1,40 +1,84 @@
-"""The device's own hotspot, NetworkManager's "Hotspot" connection, managed like the device UI does in wifi_manager.py.
+"""The device's own hotspot, networkd's hotspot, managed like the device UI does in wifi_manager.py.
 
 wlan0 is a single radio: while the hotspot is on, the device is off its saved Wi-Fi, so a change that brings the
 hotspot up or down runs after the response has left (in_background).
 """
 import ipaddress
+import json
 import logging
+import socket
 import subprocess
 import threading
 import time
 
+from openpilot.common.params import Params
+from openpilot.system import networkd
+
 from .constants import DEFAULT_GATEWAY, HOTSPOT_IP, HOTSPOT_SUBNET
-from .extra_settings import _nmcli
 
 logger = logging.getLogger("pitstop")
 
-CONNECTION = "Hotspot"
 MIN_PASSWORD_LENGTH = 8  # WPA2's minimum, the device UI's MIN_PASSWORD_LENGTH
 
 
-def _unescape(value: str) -> str:
-  # nmcli -g escapes ':' and '\'
-  return value.replace("\\:", ":").replace("\\\\", "\\")
+def tethering_ssid() -> str:
+  ssid = "weedle"
+  dongle_id = Params().get("DongleId")
+  if isinstance(dongle_id, bytes):
+    dongle_id = dongle_id.decode("utf-8", "replace")
+  if isinstance(dongle_id, str) and dongle_id:
+    ssid += "-" + dongle_id[:4]
+  return ssid
+
+
+def request_networkd(*request) -> None:
+  """One request to networkd's socket"""
+  sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+  try:
+    sock.settimeout(2.)
+    sock.connect(str(networkd.SOCKET))
+    sock.send(json.dumps(request).encode())
+  finally:
+    sock.close()
+
+
+def networkd_state(timeout: float = 2.) -> dict | None:
+  """The latest state networkd sends on its socket, None when it isn't running"""
+  if not networkd.SOCKET.exists():
+    return None
+  sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+  try:
+    sock.settimeout(timeout)
+    sock.connect(str(networkd.SOCKET))
+    data = sock.recv(1 << 20)
+    return json.loads(data) if data else None
+  except (OSError, ValueError):
+    return None
+  finally:
+    sock.close()
+
+
+def _state() -> dict:
+  state = networkd_state()
+  if state is None:
+    raise OSError("networkd is not running")
+  return state
 
 
 def hotspot_address() -> tuple[str, str]:
-  """The hotspot's gateway IP and subnet from its connection, the device default when NetworkManager can't say."""
+  """The hotspot's gateway IP and subnet from networkd, the constants when it can't say."""
+  state = networkd_state()
+  ip = state.get("hotspot_ip") if state else None
+  if not isinstance(ip, str):
+    ip = HOTSPOT_IP
   try:
-    addr = _nmcli("-g", "ipv4.addresses", "connection", "show", CONNECTION).splitlines()[0].split(",")[0].strip()
-    iface = ipaddress.IPv4Interface(addr)
-    return str(iface.ip), str(iface.network)
-  except (OSError, subprocess.SubprocessError, IndexError, ValueError):
+    return ip, str(ipaddress.IPv4Interface(f"{ip}/24").network)
+  except ValueError:
     return HOTSPOT_IP, HOTSPOT_SUBNET
 
 
 def hotspot_active() -> bool:
-  return CONNECTION in _nmcli("-t", "-f", "NAME", "connection", "show", "--active").splitlines()
+  return bool(_state().get("hotspot"))
 
 
 def hotspot_clients() -> int:
@@ -47,19 +91,25 @@ def hotspot_clients() -> int:
 
 
 def get_hotspot() -> dict:
+  state = _state()
+  active = bool(state.get("hotspot"))
+  ssid = state.get("ssid") if active else None
+  if not isinstance(ssid, str) or not ssid:
+    ssid = tethering_ssid()
+  ip = state.get("hotspot_ip", HOTSPOT_IP)
+  if not isinstance(ip, str) or not ip:
+    ip = HOTSPOT_IP
   try:
-    lines = _nmcli("-s", "-g", "802-11-wireless.ssid,802-11-wireless-security.psk", "connection", "show", CONNECTION).splitlines()
-  except subprocess.CalledProcessError:
-    return {"exists": False, "active": False}
-  ssid, password = ([_unescape(line) for line in lines] + ["", ""])[:2]
-  gateway, subnet = hotspot_address()
-  active = hotspot_active()
+    subnet = str(ipaddress.IPv4Interface(f"{ip}/24").network)
+  except ValueError:
+    ip, subnet = HOTSPOT_IP, HOTSPOT_SUBNET
+  password = state.get("hotspot_password") or networkd.DEFAULT_HOTSPOT_PASSWORD
   return {
     "exists": True,
     "active": active,
     "ssid": ssid,
     "password": password,
-    "gateway": gateway,
+    "gateway": ip,
     "subnet": subnet,
     "default_gateway": DEFAULT_GATEWAY,
     "clients": hotspot_clients() if active else 0,
@@ -68,20 +118,14 @@ def get_hotspot() -> dict:
 
 def set_hotspot_active(active: bool) -> None:
   if active != hotspot_active():
-    _nmcli("connection", "up" if active else "down", CONNECTION, timeout=30)
+    request_networkd("hotspot", active, tethering_ssid(), True)
     logger.info(f"[HOTSPOT] turned {'on' if active else 'off'}")
-
-
-def restart_hotspot() -> None:
-  # how the device UI applies a new password to a running hotspot
-  _nmcli("connection", "up", CONNECTION, timeout=30)
-  logger.info("[HOTSPOT] restarted with the new settings")
 
 
 def set_hotspot_password(password: str) -> None:
   if len(password) < MIN_PASSWORD_LENGTH or len(password) > 63 or not password.isascii() or not password.isprintable():
     raise ValueError(f"password must be {MIN_PASSWORD_LENGTH} to 63 printable ASCII characters")
-  _nmcli("connection", "modify", CONNECTION, "802-11-wireless-security.psk", password)
+  request_networkd("hotspot_password", tethering_ssid(), password)
   logger.info("[HOTSPOT] password changed")
 
 
@@ -116,11 +160,12 @@ def check_gateway(ip: str, taken: list[ipaddress.IPv4Network]) -> ipaddress.IPv4
   return iface
 
 
-def set_hotspot_gateway(ip: str) -> None:
+def set_hotspot_gateway(ip: str) -> ipaddress.IPv4Interface:
   _, subnet = hotspot_address()
   iface = check_gateway(ip, other_networks(subnet))
-  _nmcli("connection", "modify", CONNECTION, "ipv4.addresses", str(iface))
+  request_networkd("hotspot_gateway", str(iface.ip), tethering_ssid())
   logger.info(f"[HOTSPOT] gateway set to {iface.ip}")
+  return iface
 
 
 def in_background(fn, *args) -> None:

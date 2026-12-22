@@ -3,9 +3,10 @@
 Kept here instead of in the shared settings_ui yaml, so the fork's schema stays as upstream's.
 """
 import copy
-import subprocess
 
 from openpilot.sunnypilot.sunnylink.tools.generate_settings_schema import generate_schema
+
+from .hotspot import networkd_state, request_networkd
 
 EXTRA_SECTIONS = {
   "device": [
@@ -54,36 +55,41 @@ def pitstop_schema() -> dict:
   return schema
 
 
-# Wi-Fi metered, like the device's "network usage" control: a property of the current Wi-Fi connection in NetworkManager,
+# Wi-Fi metered, like the device's "network usage" control: a property of the current Wi-Fi connection in networkd,
 # not a param (NetworkMetered is the measured state, written by hardwared every second)
 METERED_VALUES = ("unknown", "yes", "no")
+METERED_NAMES = {0: "unknown", 1: "yes", 2: "no"}
+METERED_VALUES_BY_NAME = {"unknown": 0, "yes": 1, "no": 2}
 
 
-def _nmcli(*args: str, timeout: float = 5) -> str:
-  return subprocess.run(["nmcli", *args], capture_output=True, text=True, timeout=timeout, check=True).stdout
-
-
-def active_wifi_connection() -> str | None:
-  for line in _nmcli("-t", "-f", "NAME,TYPE,DEVICE", "connection", "show", "--active").splitlines():
-    parts = line.rsplit(":", 2)
-    if len(parts) == 3 and parts[1] == "802-11-wireless" and parts[2] == "wlan0" and parts[0] != "Hotspot":
-      return parts[0].replace("\\:", ":")
-  return None
+def active_wifi_connection(state: dict | None = None) -> str | None:
+  state = networkd_state() if state is None else state
+  if state is None:
+    raise OSError("networkd is not running")
+  if state.get("hotspot"):
+    return None
+  ssid = state.get("ssid")
+  return ssid if isinstance(ssid, str) and ssid else None
 
 
 def get_wifi_metered() -> dict:
-  name = active_wifi_connection()
+  state = networkd_state()
+  if state is None:
+    raise OSError("networkd is not running")
+  name = active_wifi_connection(state)
   if name is None:
     return {"wifi": None, "metered": None}
-  value = _nmcli("-g", "connection.metered", "connection", "show", name).strip()
-  return {"wifi": name, "metered": value if value in METERED_VALUES else "unknown"}
+  return {"wifi": name, "metered": METERED_NAMES.get(state.get("metered", 0), "unknown")}
 
 
 def set_wifi_metered(value: str) -> dict:
   if value not in METERED_VALUES:
     raise ValueError(f"metered must be one of {', '.join(METERED_VALUES)}")
-  name = active_wifi_connection()
+  state = networkd_state()
+  if state is None:
+    raise OSError("networkd is not running")
+  name = active_wifi_connection(state)
   if name is None:
     raise LookupError("not connected to Wi-Fi")
-  _nmcli("connection", "modify", name, "connection.metered", value)
-  return get_wifi_metered()
+  request_networkd("metered", name, METERED_VALUES_BY_NAME[value])
+  return {"wifi": name, "metered": value}

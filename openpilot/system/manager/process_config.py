@@ -124,9 +124,6 @@ def ci_runner(started, params, CP: car.CarParams) -> bool:
 def use_copyparty(started, params, CP: car.CarParams) -> bool:
   return bool(params.get_bool("EnableCopyparty"))
 
-def use_pitstop(started, params, CP: car.CarParams) -> bool:
-  return bool(params.get_bool("PitStopEnabled"))
-
 def sunnylink_ready_shim(started, params, CP: car.CarParams) -> bool:
   """Shim for sunnylink_ready to match the process manager signature."""
   return sunnylink_ready(params)

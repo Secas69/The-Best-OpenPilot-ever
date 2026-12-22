@@ -21,7 +21,7 @@ from openpilot.system.hardware.chestnut.status import GPU_TEMP_LIMIT, MEMORY_TEM
 from openpilot.sunnypilot.sunnylink.capabilities import generate_capabilities
 from . import health
 from .connman import PARAM_KEY as HOTSPOT_TESLA_KEY, apply_hotspot_rules, hotspot_enabled
-from .hotspot import (get_hotspot, hotspot_active, in_background, restart_hotspot, set_hotspot_active, set_hotspot_gateway,
+from .hotspot import (get_hotspot, hotspot_active, in_background, set_hotspot_active, set_hotspot_gateway,
                       set_hotspot_password)
 from .extra_settings import get_wifi_metered, pitstop_schema, set_wifi_metered
 from .setting_gates import QUICKBOOT_KEY, collect_setting_gates, debug_modes_to_clear, write_block_reason
@@ -194,7 +194,7 @@ class HandlerMixin(LogMixin, UtilMixin):
     except LookupError as e:
       raise web.HTTPConflict(text=str(e)) from None
     except (OSError, subprocess.SubprocessError) as e:
-      raise web.HTTPInternalServerError(text=f"nmcli failed: {e}") from None
+      raise web.HTTPInternalServerError(text=f"networkd failed: {e}") from None
     return web.json_response(result)
 
   async def handle_hotspot(self, request):
@@ -213,7 +213,7 @@ class HandlerMixin(LogMixin, UtilMixin):
     except ValueError as e:
       raise web.HTTPBadRequest(text=str(e)) from None
     except (OSError, subprocess.SubprocessError) as e:
-      raise web.HTTPInternalServerError(text=f"nmcli failed: {e}") from None
+      raise web.HTTPInternalServerError(text=f"networkd failed: {e}") from None
     result["tesla_online"] = hotspot_enabled(self.params)
     result["pending"] = pending
     return web.json_response(result)
@@ -229,27 +229,31 @@ class HandlerMixin(LogMixin, UtilMixin):
       self._check_setting_write(HOTSPOT_TESLA_KEY)
 
     loop = asyncio.get_running_loop()
+    gateway = None
     if "password" in body:
       await loop.run_in_executor(None, set_hotspot_password, body["password"])
     if "gateway" in body:
-      await loop.run_in_executor(None, set_hotspot_gateway, body["gateway"].strip())
+      gateway = await loop.run_in_executor(None, set_hotspot_gateway, body["gateway"].strip())
     if "tesla_online" in body:
       self._apply_setting_side_effects(HOTSPOT_TESLA_KEY, body["tesla_online"])
       self.params.put_bool(HOTSPOT_TESLA_KEY, body["tesla_online"])
       self._bump_params_version()
-    elif "gateway" in body:
-      await loop.run_in_executor(None, apply_hotspot_rules, hotspot_enabled(self.params))
+    if "tesla_online" in body or gateway is not None:
+      if gateway is not None:
+        await loop.run_in_executor(None, apply_hotspot_rules, hotspot_enabled(self.params), str(gateway.ip), str(gateway.network))
+      else:
+        await loop.run_in_executor(None, apply_hotspot_rules, hotspot_enabled(self.params))
 
     if "active" in body:
       in_background(set_hotspot_active, body["active"])
       return "starting" if body["active"] else "stopping"
+    # networkd applies a new password or gateway to a running hotspot itself
     if ("password" in body or "gateway" in body) and await loop.run_in_executor(None, hotspot_active):
-      in_background(restart_hotspot)
       return "restarting"
     return None
 
   async def handle_network(self, request):
-    # ip and nmcli, up to 3 s each: off the event loop so a slow call can't stall every other request
+    # ip and networkd socket, up to 3 s each: off the event loop so a slow call can't stall every other request
     return await asyncio.get_running_loop().run_in_executor(None, self._network_response)
 
   def _network_response(self):

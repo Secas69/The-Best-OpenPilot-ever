@@ -1,7 +1,6 @@
 import asyncio
 import json
 import ipaddress
-import subprocess
 import types
 import unittest
 from typing import Any, cast
@@ -9,34 +8,25 @@ from unittest import mock
 
 from aiohttp import web
 
-from openpilot.pitstop import handlers, hotspot
+from openpilot.pitstop import extra_settings, handlers, hotspot
 from openpilot.pitstop.handlers import HandlerMixin
 from openpilot.pitstop.hotspot import check_gateway, get_hotspot, set_hotspot_gateway, set_hotspot_password
 
 HOME = [ipaddress.IPv4Network("192.168.1.0/24")]
 
 
-def fake_nmcli(active=True, exists=True, addresses="192.168.43.1/24"):
-  calls = []
-
-  def nmcli(*args, timeout=5):
-    calls.append(args)
-    if args[:2] == ("-t", "-f"):
-      return "HomeWifi\nlo\n" + ("Hotspot\n" if active else "")
-    if not exists:
-      raise subprocess.CalledProcessError(10, ["nmcli", *args])
-    if "-s" in args:
-      return "weedle-abcd\npass\\:word\\\\1\n"
-    if "ipv4.addresses" in args and args[0] == "-g":
-      return addresses + "\n"
-    return ""
-  return nmcli, calls
+def fake_state(active=True, ip="192.168.43.1", **kw):
+  state = {"hotspot": active, "ssid": "weedle-abcd", "hotspot_password": "pass:word\\1", "hotspot_ip": ip,
+           "connected": True, "metered": 0}
+  state.update(kw)
+  return state
 
 
 class TestGetHotspot(unittest.TestCase):
-  def get(self, **kw):
-    nmcli, _ = fake_nmcli(**kw)
-    with mock.patch.object(hotspot, "_nmcli", nmcli), mock.patch.object(hotspot, "hotspot_clients", return_value=2):
+  def get(self, state=None):
+    with mock.patch.object(hotspot, "networkd_state", return_value=fake_state() if state is None else state), \
+         mock.patch.object(hotspot, "tethering_ssid", return_value="weedle-abcd"), \
+         mock.patch.object(hotspot, "hotspot_clients", return_value=2):
       return get_hotspot()
 
   def test_active(self):
@@ -45,15 +35,19 @@ class TestGetHotspot(unittest.TestCase):
     self.assertEqual(("192.168.43.1", "192.168.43.0/24", 2), (hs["gateway"], hs["subnet"], hs["clients"]))
 
   def test_inactive_has_no_clients(self):
-    hs = self.get(active=False, addresses="10.9.8.1/24")
+    hs = self.get(fake_state(active=False, ssid="HomeWifi", ip="10.9.8.1"))
     self.assertFalse(hs["active"])
-    self.assertEqual((0, "10.9.8.1"), (hs["clients"], hs["gateway"]))
+    self.assertEqual((0, "10.9.8.1", "weedle-abcd"), (hs["clients"], hs["gateway"], hs["ssid"]))
 
-  def test_missing_connection(self):
-    self.assertEqual({"exists": False, "active": False}, self.get(exists=False))
+  def test_no_networkd(self):
+    with mock.patch.object(hotspot, "networkd_state", return_value=None):
+      with self.assertRaises(OSError):
+        get_hotspot()
 
   def test_no_address_falls_back_to_the_default(self):
-    self.assertEqual("100.100.0.1", self.get(addresses="")["gateway"])
+    state = fake_state(active=False)
+    del state["hotspot_ip"]
+    self.assertEqual("100.100.0.1", self.get(state)["gateway"])
 
 
 class TestPassword(unittest.TestCase):
@@ -63,10 +57,11 @@ class TestPassword(unittest.TestCase):
         set_hotspot_password(pw)
 
   def test_sets_it_as_one_argument(self):
-    nmcli, calls = fake_nmcli()
-    with mock.patch.object(hotspot, "_nmcli", nmcli):
+    calls = []
+    with mock.patch.object(hotspot, "request_networkd", lambda *args: calls.append(args)), \
+         mock.patch.object(hotspot, "tethering_ssid", return_value="weedle-abcd"):
       set_hotspot_password("a b;$(rm)c")
-    self.assertEqual(("connection", "modify", "Hotspot", "802-11-wireless-security.psk", "a b;$(rm)c"), calls[-1])
+    self.assertEqual(("hotspot_password", "weedle-abcd", "a b;$(rm)c"), calls[-1])
 
 
 class TestGateway(unittest.TestCase):
@@ -76,7 +71,7 @@ class TestGateway(unittest.TestCase):
 
   def test_default_is_valid(self):
     self.assertEqual("100.100.0.0/24", str(check_gateway(hotspot.DEFAULT_GATEWAY, HOME).network))
-    self.assertEqual("100.100.0.1", get_hotspot.__globals__["DEFAULT_GATEWAY"])
+    self.assertEqual("100.100.0.1", hotspot.HOTSPOT_IP)
 
   def test_accepts_public_addresses(self):
     for ip in ("8.8.8.8", "100.64.0.1", "172.32.0.1", "44.10.20.1"):
@@ -89,10 +84,14 @@ class TestGateway(unittest.TestCase):
         check_gateway(ip, HOME)
 
   def test_sets_the_address(self):
-    nmcli, calls = fake_nmcli()
-    with mock.patch.object(hotspot, "_nmcli", nmcli), mock.patch.object(hotspot, "other_networks", return_value=HOME):
-      set_hotspot_gateway("192.168.44.1")
-    self.assertEqual(("connection", "modify", "Hotspot", "ipv4.addresses", "192.168.44.1/24"), calls[-1])
+    calls = []
+    with mock.patch.object(hotspot, "request_networkd", lambda *args: calls.append(args)), \
+         mock.patch.object(hotspot, "hotspot_address", return_value=("100.100.0.1", "100.100.0.0/24")), \
+         mock.patch.object(hotspot, "tethering_ssid", return_value="weedle-abcd"), \
+         mock.patch.object(hotspot, "other_networks", return_value=HOME):
+      iface = set_hotspot_gateway("192.168.44.1")
+    self.assertEqual("192.168.44.0/24", str(iface.network))
+    self.assertEqual(("hotspot_gateway", "192.168.44.1", "weedle-abcd"), calls[-1])
 
   def test_other_networks_skips_lo_and_its_own(self):
     out = "\n".join((
@@ -102,6 +101,23 @@ class TestGateway(unittest.TestCase):
     ))
     with mock.patch.object(hotspot.subprocess, "run", return_value=mock.Mock(stdout=out)):
       self.assertEqual([ipaddress.IPv4Network("10.64.1.4/30")], hotspot.other_networks("192.168.43.0/24"))
+
+
+class TestMetered(unittest.TestCase):
+  def test_get(self):
+    with mock.patch.object(extra_settings, "networkd_state", return_value=fake_state(active=False, ssid="HomeWifi", metered=1)):
+      self.assertEqual({"wifi": "HomeWifi", "metered": "yes"}, extra_settings.get_wifi_metered())
+
+  def test_no_wifi(self):
+    with mock.patch.object(extra_settings, "networkd_state", return_value=fake_state(ssid="weedle-abcd")):
+      self.assertEqual({"wifi": None, "metered": None}, extra_settings.get_wifi_metered())
+
+  def test_set(self):
+    calls = []
+    with mock.patch.object(extra_settings, "networkd_state", return_value=fake_state(active=False, ssid="HomeWifi")), \
+         mock.patch.object(extra_settings, "request_networkd", lambda *args: calls.append(args)):
+      self.assertEqual({"wifi": "HomeWifi", "metered": "no"}, extra_settings.set_wifi_metered("no"))
+    self.assertEqual(("metered", "HomeWifi", 2), calls[-1])
 
 
 class FakeParams:
@@ -140,6 +156,7 @@ class TestHandler(unittest.TestCase):
       "get_hotspot", "hotspot_active", "in_background", "set_hotspot_password", "set_hotspot_gateway", "apply_hotspot_rules")}
     self.mocks["get_hotspot"].side_effect = lambda: dict(STATE)
     self.mocks["hotspot_active"].return_value = False
+    self.mocks["set_hotspot_gateway"].return_value = ipaddress.IPv4Interface("192.168.44.1/24")
     self.addCleanup(mock.patch.stopall)
 
   def put(self, server, body):
@@ -165,13 +182,14 @@ class TestHandler(unittest.TestCase):
     self.assertIs(False, cast(Any, server.params).values["HotspotTeslaOnline"])
     self.mocks["apply_hotspot_rules"].assert_called_once_with(False)
 
-  def test_gateway_change_rebuilds_the_rules_and_restarts_a_running_hotspot(self):
+  def test_gateway_change_rebuilds_the_rules_for_the_new_subnet(self):
     self.mocks["hotspot_active"].return_value = True
     res = self.put(Server(), {"gateway": " 192.168.44.1 "})
     self.mocks["set_hotspot_gateway"].assert_called_once_with("192.168.44.1")
-    self.mocks["apply_hotspot_rules"].assert_called_once_with(True)
+    self.mocks["apply_hotspot_rules"].assert_called_once_with(True, "192.168.44.1", "192.168.44.0/24")
     self.assertEqual("restarting", res["pending"])
-    self.mocks["in_background"].assert_called_once_with(handlers.restart_hotspot)
+    # networkd restarts the running hotspot itself, no extra background restart
+    self.mocks["in_background"].assert_not_called()
 
   def test_password_while_off_doesnt_restart(self):
     res = self.put(Server(), {"password": "longenough"})

@@ -47,12 +47,16 @@ SCAN_PERIOD = 5  # while the UI shows the networks
 
 DEFAULT_HOTSPOT_PASSWORD = "swagswagcomma"
 HOTSPOT_FREQUENCY = "2437"
-HOTSPOT_IP = "192.168.43.1"
-HOTSPOT_RULES = [  # (table, rule). Phones can connect out with their own addresses, and nobody in
-  ("nat", ["POSTROUTING", "-s", f"{HOTSPOT_IP}/24", "!", "-d", f"{HOTSPOT_IP}/24", "-j", "MASQUERADE"]),
-  ("filter", ["FORWARD", "-o", IFACE, "-m", "conntrack", "!", "--ctstate", "ESTABLISHED,RELATED", "-j", "DROP"]),
-  ("filter", ["FORWARD", "-i", IFACE, "!", "-s", f"{HOTSPOT_IP}/24", "-j", "DROP"]),
-]
+HOTSPOT_IP = "100.100.0.1"  # fork: not the 192.168.43.1 that Teslas hand out on their own hotspot
+
+
+def hotspot_rules(ip: str = HOTSPOT_IP) -> list[tuple[str, list[str]]]:
+  # (table, rule). Phones can connect out with their own addresses, and nobody in
+  return [
+    ("nat", ["POSTROUTING", "-s", f"{ip}/24", "!", "-d", f"{ip}/24", "-j", "MASQUERADE"]),
+    ("filter", ["FORWARD", "-o", IFACE, "-m", "conntrack", "!", "--ctstate", "ESTABLISHED,RELATED", "-j", "DROP"]),
+    ("filter", ["FORWARD", "-i", IFACE, "!", "-s", f"{ip}/24", "-j", "DROP"]),
+  ]
 
 SO_ATTACH_FILTER = 26
 DISCOVER, OFFER, REQUEST, ACK, NAK = 1, 2, 3, 5, 6
@@ -397,24 +401,38 @@ def take_from_networkmanager():
     (NETPLAN / f"90-NM-{netplan.name[11:47]}.yaml").unlink(missing_ok=True)  # by UUID
 
 
-def stop_hotspot():
+def stop_hotspot(ip: str = HOTSPOT_IP):
   run("sysctl", "net.ipv4.ip_forward=0")  # first: never without the rules
   run("pkill", "-f", f"^dnsmasq .*--interface={IFACE} ", may_fail=True)
-  for table, rule in HOTSPOT_RULES:
+  for table, rule in hotspot_rules(ip):
     run("iptables", "-t", table, "-D", *rule, may_fail=True)
+  run("ip", "addr", "del", f"{ip}/24", "dev", IFACE, may_fail=True)
 
 
-def start_hotspot(share: bool) -> subprocess.Popen | None:
-  stop_hotspot()
-  if not all(run("iptables", "-t", table, "-A", *rule) for table, rule in HOTSPOT_RULES):
+def start_hotspot(share: bool, ip: str = HOTSPOT_IP) -> subprocess.Popen | None:
+  stop_hotspot(ip)
+  if not all(run("iptables", "-t", table, "-A", *rule) for table, rule in hotspot_rules(ip)):
     return None
-  run("ip", "addr", "replace", f"{HOTSPOT_IP}/24", "dev", IFACE)
+  run("ip", "addr", "replace", f"{ip}/24", "dev", IFACE)
   if share:
     run("sysctl", "net.ipv4.ip_forward=1")
+  net = ipaddress.IPv4Interface(f"{ip}/24").network
+  first, last = net.network_address + 2, net.broadcast_address - 1
   return subprocess.Popen(["dnsmasq", "--keep-in-foreground", "--conf-file=/dev/null", "--bind-interfaces", f"--interface={IFACE}", "--except-interface=lo",
-                           "--no-ping", "--clear-on-reload", "--dhcp-range=192.168.43.2,192.168.43.254,1h", f"--dhcp-leasefile={RUN}/dnsmasq.leases",
+                           "--no-ping", "--clear-on-reload", f"--dhcp-range={first},{last},1h", f"--dhcp-leasefile={RUN}/dnsmasq.leases",
                            "--dhcp-authoritative",  # phones ask for the address they had before we rebooted, and wait long if nobody says yes
                            f"--resolv-file={RESOLV_CONF}"])  # it watches the directory for changes
+
+
+def hotspot_ip() -> str:
+  """The hotspot gateway the hotspot keyfile asks for, the default when there is none or it is unreadable."""
+  for _, cp in read_keyfiles():
+    if cp is not None and is_hotspot(cp):
+      try:
+        return str(ipaddress.IPv4Interface(cp["ipv4"]["address1"]).ip)
+      except (KeyError, ValueError):
+        break
+  return HOTSPOT_IP
 
 
 @dataclass
@@ -448,6 +466,7 @@ class Networkd:
     self.leases: dict[str, Dhcp] = {}
     self.dnsmasq: subprocess.Popen | None = None
     self.hotspot_password = hotspot_password()
+    self.hotspot_ip = hotspot_ip()
     self.used = 0  # when the last used network was
     self.networks: list[tuple[str, ...]] = []
     self.next_start = 0.
@@ -467,7 +486,7 @@ class Networkd:
     if (dhcp := self.leases.pop(iface, None)) is not None:
       dhcp.sock.close()
     if iface == IFACE and self.dnsmasq is not None:
-      stop_hotspot()
+      stop_hotspot(self.hotspot_ip)
       self.dnsmasq = None
 
   def reset(self, iface: str):
@@ -486,7 +505,7 @@ class Networkd:
       self.wrong_password = ""
       self.only_looked = False
       self.enable_at = float("inf")
-      stop_hotspot()
+      stop_hotspot(self.hotspot_ip)
     self.drop(iface)
 
   def ethernet(self, iface: str):
@@ -547,9 +566,9 @@ class Networkd:
     if saved and dhcp:
       saved.address = dhcp.bound
     if up and ap and self.hotspot is not None and (self.dnsmasq is None or self.dnsmasq.poll() is not None):
-      self.dnsmasq = start_hotspot(self.hotspot[1])
+      self.dnsmasq = start_hotspot(self.hotspot[1], self.hotspot_ip)
 
-    self.ip = HOTSPOT_IP if self.dnsmasq is not None else dhcp.bound if dhcp is not None else ""
+    self.ip = self.hotspot_ip if self.dnsmasq is not None else dhcp.bound if dhcp is not None else ""
     self.metered = int(status.get("id_str") or 0)
     if self.ip:
       self.no_address_since = now
@@ -663,6 +682,26 @@ class Networkd:
     self.select(ssid, nid)
     self.temporary, self.hotspot = nid, (ssid, share)
 
+  def do_hotspot_gateway(self, ip: str, ssid: str | None = None):
+    try:
+      addr = ipaddress.IPv4Interface(f"{ip}/24")
+    except ValueError:
+      raise ValueError("bad hotspot gateway") from None
+    if (addr.ip.is_loopback or addr.ip.is_multicast or addr.ip.is_link_local or addr.ip.is_reserved or addr.ip.is_unspecified
+        or addr.ip in ipaddress.IPv4Network("0.0.0.0/8") or addr.ip in (addr.network.network_address, addr.network.broadcast_address)):
+      raise ValueError("bad hotspot gateway")
+    # persist it in the hotspot keyfile, so a restart keeps it
+    path, cp = next(((p, c) for p, c in read_keyfiles() if c is not None and is_hotspot(c)), (None, None))
+    if cp is None:
+      cp = new_keyfile(ssid or "weedle", self.hotspot_password, hotspot=True)
+      path = f"{KEYFILE_DIR}/{cp['connection']['uuid']}.nmconnection"
+    cp["ipv4"]["address1"] = f"{addr.ip}/24"
+    write_keyfile(cp, path)
+    old, self.hotspot_ip = self.hotspot_ip, str(addr.ip)
+    if old != self.hotspot_ip and self.dnsmasq is not None:
+      stop_hotspot(old)
+      self.dnsmasq = None  # wifi() starts it again with the new address
+
   def do_hotspot_password(self, ssid: str, password: str):
     if not 8 <= len(password.encode()) <= 63:
       raise ValueError("bad hotspot password")
@@ -693,14 +732,14 @@ class Networkd:
       client.active = args[0]
       if client.active and self.running:
         self.networks = self.ctrl.scan_results()
-    elif self.running or name in ("forget", "hotspot_password"):
+    elif self.running or name in ("forget", "hotspot_password", "hotspot_gateway"):
       self.wrong_password = ""  # that was for an earlier one
       getattr(self, f"do_{name}")(*args)
 
   def publish(self):
     state = {"ssid": self.ssid, "connected": bool(self.ip), "ip": self.ip, "metered": self.metered,
              "networks": self.networks, "saved": list(self.saved), "wrong_password": self.wrong_password,
-             "hotspot": self.hotspot is not None, "hotspot_password": self.hotspot_password}
+             "hotspot": self.hotspot is not None, "hotspot_password": self.hotspot_password, "hotspot_ip": self.hotspot_ip}
     for sock, client in list(self.clients.items()):
       data = json.dumps({**state, "seen": client.seen}).encode()
       if data != client.sent:
