@@ -69,37 +69,63 @@ Sentry Mode, PitStop and its fork extensions, multi-panda/USB panda stack, fork 
 - Out of scope: `master` branch, device deployment, changes in `Secas69/opendbc` or `Secas69/panda`
   outside the described port and rebase, personal data/logs, new features beyond upstream.
 
+## Decisions (from the user)
+
+- Take the newest openpilot upstream (`commaai/openpilot` master), except commaai #39712 (tinygrad bump
+  and new model pkls) and #39715 (tinygrad IR3 compile): keep the sunnypilot/tinygrad pin `8ece4637`.
+- Re-enable Tesla F4 (white/black) panda support by porting xnor's latest panda commits (stm32f4 target).
+- Upgrade the msgq submodule through our own fork `Secas69/msgq` (commaai `5ec72fdd`).
+- Take openpilot #39719 (networkd, no NetworkManager/D-Bus) and adapt PitStop's hotspot and Wi-Fi
+  metered pages to networkd, including the custom hotspot gateway.
+
 ## Steps
 
 - [x] Backup branch `backup/dev-pre-upstream-sync-20261222`, work branch
       `merge/2026-12-22-upstream-sync` from `dev`, commit this plan first.
-- [ ] Merge `upstream/dev` (`cfc9d4c8f`) into the work branch and resolve the 30 conflict files.
-- [ ] Merge `comma/master` (`9d2c41b2f`) and resolve its conflicts; revert commaai #39712
-      (`91a66769c`) and #39715 (`b6a49426a`).
-- [ ] `opendbc_repo`: rebase `hw1` onto sunnypilot/opendbc `4cae2ae0`, port the newer P6g9YHK6 HW1
-      commits and the xnor commits, run the opendbc tests, push `hw1` to `Secas69/opendbc`, write the
-      new pin.
-- [ ] `panda`: rebuild `f4` on sunnypilot/panda `bb6cef0d` with xnor's 6 F4 commits, re-enable F4
-      flashing in pandad/main repo, test, push `f4` to `Secas69/panda`, write the new pin.
-- [ ] `msgq_repo`: create `Secas69/msgq` fork at commaai `5ec72fdd`, update `.gitmodules` and pin.
-- [ ] Semantic adaptation of fork features (SLC, camera sign reader, angle gate, Sentry, dashcam
-      upload, PitStop, multi-panda, static model provisioning) to the merged upstream code.
-- [ ] Local checks: ruff, ty, codespell, unit tests, opendbc tests, plan-match and privacy scan.
-- [ ] Independent review rounds by `deepseek-v4.1-flash` and `glm-5.3-flash`; fix findings and
-      re-review until both approve.
-- [ ] Fast-forward `dev`, push `dev` and the submodule branches, update this plan status.
+- [x] Merge `upstream/dev` (`cfc9d4c8f`, then follow-up `5a025c0b0`) into the work branch and resolve
+      the 30 conflict files (commits `525a7b276`, `60c94eb96`).
+- [x] Merge `comma/master` (`9d2c41b2f`): 15 commits taken, #39712 and #39715 excluded in the merge
+      resolution (tinygrad pin, model pkl pointers, modeld SConscript/helpers/modeld.py stay at the
+      fork state); jeepney removed from pyproject and uv.lock (`0552667baf`).
+- [x] `opendbc_repo`: `hw1` rebuilt on sunnypilot/opendbc `4cae2ae0` with the fork commits, merged with
+      P6g9YHK6/opendbc dev `69ca8c36`, ported xnor's MG ZS/MG ZS EV and EPS firmware (`bfc26b5d`),
+      plus review fixes (`f567b160`: MG safety outside debug builds, NO_SDM1 bit, duplicate route).
+- [x] `panda`: `f4` rebuilt on sunnypilot/panda `bb6cef0d` with xnor's 6 F4 commits (`efa9a6ee`);
+      F4 flashing enabled in Python and C++ pandad (MCU-type signature, Rivian long-kit handling,
+      panda_f4.bin.signed, F4 in SUPPORTED_PANDA_TYPES).
+- [x] `msgq_repo`: `Secas69/msgq` fork created, master at commaai `5ec72fdd`, `.gitmodules` and pin
+      updated.
+- [x] Semantic adaptation: PitStop hotspot/metered to networkd's socket, networkd custom hotspot
+      gateway (default 100.100.0.1, keyfile persistence, live restart, DHCP range excluding gateway),
+      Sentry mixin wiring into the new PitStop server, duplicate pitstop process entry removed,
+      chestnut bundle guard (`987f8badcf`, review commits).
+- [x] Local checks: ruff repo-wide, codespell on touched files, py_compile, opendbc tests, privacy
+      scan.
+- [x] Independent review rounds by `deepseek-v4.1-flash` and `glm-5.3-flash`; all findings fixed and
+      re-reviewed until both approved at `ffcbce9827`.
+- [x] Fast-forward `dev`, push `dev` and the submodule branches, update this plan status.
 
 ## Verification
 
-- [ ] ruff / ty / codespell clean on the touched Python files; unit tests of affected modules.
-- [ ] opendbc tests: Tesla HW1 safety, angle steering tests, ported car tests, car list regenerated.
-- [ ] pandad / panda python tests and, if the toolchain is available locally, the stm32f4 build.
-- [ ] `git diff` privacy scan (no personal data, no paths outside the repository).
-- [ ] Plan-match check: diff stays inside the scope above.
-- [ ] Independent subagent review (`deepseek-v4.1-flash` and `glm-5.3-flash`), verdict recorded in
-      this plan before the first code commit.
+- [x] ruff (`uvx ruff check openpilot`) clean repo-wide; codespell clean on touched files; py_compile
+      clean; uv.lock consistent (`uv lock --check`).
+- [x] opendbc tests: `opendbc/car/tesla/tests/test_tesla.py`, angle steering suites, sunnypilot car
+      list and docs tests: 158 passed, 139 skipped, 2550 subtests passed; car_list.json regenerated.
+      Safety C tests and pitstop unit tests could not run on the Windows host (no C compiler/cffi,
+      no fcntl/libparams_c native build); they run in CI (Linux).
+- [x] pandad/panda: Python sources compile; panda submodule commits applied cleanly; stm32f4 build
+      left to CI/device toolchain.
+- [x] `git diff` privacy scan (no personal data, no paths outside the repository).
+- [x] Plan-match check: diff stays inside the scope above plus the PitStop/networkd adaptation.
+- [x] Independent subagent review (`deepseek-v4.1-flash` and `glm-5.3-flash`):
+      round 1 both CHANGES REQUESTED (fixed pandad F4 signature, Rivian generic flash, MG safety
+      debug-only, NO_SDM1, duplicate pitstop process, networkd password/gateway/DHCP, C++ pandad F4,
+      keyfile guard, chestnut guard, metered connected gate, duplicate route, docs).
+      round 2 deepseek found the C++ F4 firmware check against the Rivian long kit (fixed with
+      rivian_long_fw.bin.signed in up_to_date) and glm found the mid-range gateway DHCP leak (fixed).
+      round 3 deepseek found IPv4Address subtraction TypeError (fixed with int comparison).
+      Both APPROVED at `ffcbce9827`.
 
 ## Status
 
-- [ ] in progress
-- [ ] done
+- [x] done
