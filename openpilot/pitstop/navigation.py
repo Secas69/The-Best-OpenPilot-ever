@@ -30,6 +30,7 @@ PLACES_FILE = "nav_places.json"
 MAX_RECENTS = 10
 MAX_FAVORITES = 50
 ROUTE_POINTS = 400
+ROUTING_CHOICES = ("auto", "mapbox", "comma", "osm", "offline")  # NavRouting, as navd reads it
 FRESH_SECONDS = 3.
 MAPBOX_URL = "https://api.mapbox.com"
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
@@ -149,10 +150,30 @@ class NavigationMixin(PitStopBase):
     token = self.params.get("NavMapboxToken") or ""
     return f"{token[:7]}…{token[-4:]}" if len(token) > 12 else ""
 
-  def _nav_routing(self) -> str:
-    if self.params.get("NavMapboxToken"):
+  def _nav_routing(self, choice: str | None = None) -> str:
+    """Who navd routes with, the way it decides (navd.RouteEngine.routing)."""
+    choice = choice or self._nav_routing_choice()
+    if choice in ("osm", "offline"):
+      return choice
+    if choice in ("auto", "mapbox") and self.params.get("NavMapboxToken"):
       return "mapbox"
     return "comma" if (self.params.get("PrimeType") or 0) > 0 else "osm"
+
+  def _nav_routing_choice(self) -> str:
+    choice = self.params.get("NavRouting") or "auto"
+    return choice if choice in ROUTING_CHOICES else "auto"
+
+  async def handle_nav_routing(self, request):
+    try:
+      body = await request.json()
+    except Exception:
+      raise web.HTTPBadRequest(text="Invalid JSON") from None
+    choice = body.get("routing")
+    if choice not in ROUTING_CHOICES:
+      raise web.HTTPBadRequest(text=f"routing must be one of {', '.join(ROUTING_CHOICES)}")
+    self.params.put("NavRouting", choice)
+    logger.info(f"[NAV] routing set to {choice}")
+    return web.json_response({"success": 1, "routing_choice": choice, "routing": self._nav_routing(choice)})
 
   async def handle_nav_status(self, request):
     destination = self._nav_current_destination()
@@ -162,15 +183,17 @@ class NavigationMixin(PitStopBase):
       "onroad": not self.params.get_bool("IsOffroad"),
       "metric": self.params.get_bool("IsMetric"),
       "routing": self._nav_routing(),
+      "routing_choice": self._nav_routing_choice(),
       "mapbox_token_set": bool(self.params.get("NavMapboxToken")),
       "mapbox_token_masked": self._nav_mask_token(),
       "destination": destination,
       "position": self._nav_position,
       "instruction": self._nav_instruction,
       "route": self._nav_route,
-      "route_from_car": (getattr(self, "_tesla_route", None) or {}).get("state") == "used" and bool(destination)
+      "route_from_car": (getattr(self, "_tesla_route", None) or {}).get("state") in ("used", "line") and bool(destination)
                         and (destination or {}).get("source") == "tesla",
       "speed_limit": self._nav_speed_limit(),
+      "offline_route": getattr(self, "_offline_route", None),
       "places": {k: places[k] for k in ("home", "work", "favorites", "recents")},
     })
 

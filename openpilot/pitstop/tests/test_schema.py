@@ -1,5 +1,6 @@
 import re
 import unittest
+from unittest import mock
 
 from openpilot.pitstop.schema import generate_openapi_schema
 from openpilot.pitstop.server import PitStopServer
@@ -8,7 +9,9 @@ from openpilot.pitstop.server import PitStopServer
 class TestSchema(unittest.TestCase):
   def test_every_api_route_is_documented(self):
     # the routes only, without __init__ starting the server's threads
-    app = PitStopServer.build_app(object.__new__(PitStopServer))
+    server = object.__new__(PitStopServer)
+    server.params = mock.Mock(get_bool=mock.Mock(return_value=True))
+    app = PitStopServer.build_app(server)
     paths = generate_openapi_schema()["paths"]
     missing = []
     for route in app.router.routes():

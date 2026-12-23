@@ -113,6 +113,12 @@ be a source base).
   CI checks (static analysis, unit tests, opendbc angle steering and Tesla safety tests, cereal schema
   against upstream), and 14 car ports (HKG, Honda/Acura, GM/Ford) plus a firmware fingerprint batch in
   opendbc `hw1`.
+- **Upstream sync 2026-12-24:** P6g9YHK6/SunnyPilot-TeslaHW1 `dev` `0576afe9b7` (routing choice and offline
+  routing on the comma from the offline maps in navd and PitStop, reuse of the car's last route, PitStop startup
+  and Restart fixes with warnings before actions that can disturb a drive, hotspot moved off comma's factory
+  gateway, sunnylink backup status fixes, uploader retries on refused uploads) and P6g9YHK6/opendbc `dev`
+  `32fb6bdd` merged into `hw1` (Tesla HW1 soft engage and give-back on a firm push, switched by Cooperative
+  Steering, which is on by default now).
 
 **How it works.**
 - **Install (`master`):** comma UI custom URL `Secas69/master`, or SSH shallow clone of `master`, `op setup`,

@@ -268,10 +268,13 @@ function nvRenderNotice() {
 
 function nvRouteSource() {
   const s = NV.state;
-  if (s.route_from_car) return "The car's route";
-  const base = { mapbox: 'Route from Mapbox', comma: 'Route from comma', osm: 'Route from OpenStreetMap' }[s.routing] || '';
+  if (s.route_from_car) return NV.tesla?.route?.state === 'line' ? "The car's route, without turns (off the offline maps)" : "The car's route";
+  const off = s.offline_route;
+  if (s.routing === 'offline' && off) return escHtml(off.state === 'used' ? 'Route made on the comma' : off.message || '');
+  const base = { mapbox: 'Route from Mapbox', comma: 'Route from comma', osm: 'Route from OpenStreetMap',
+                 offline: 'Route made on the comma' }[s.routing] || '';
   const r = NV.tesla?.route;
-  if (s.destination?.source === 'tesla' && r && ['off_maps', 'stale'].includes(r.state)) return `${base} (${escHtml(r.message || '')})`;
+  if (s.destination?.source === 'tesla' && r && r.state === 'stale') return `${base} (${escHtml(r.message || '')})`;
   return base;
 }
 
@@ -566,10 +569,20 @@ function nvWatchSend() {
   NV.sendPoll = setTimeout(tick, 800);
 }
 
-async function nvImport(wake) {
-  const r = await nvCall('/api/tesla/import', 'POST', { wake: !!wake });
+function nvWhen(seconds) {
+  if (!seconds) return '';
+  const mins = Math.round((Date.now() / 1000 - seconds) / 60);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins} min ago`;
+  if (mins < 48 * 60) return `${Math.round(mins / 60)} h ago`;
+  return new Date(seconds * 1000).toLocaleDateString();
+}
+
+async function nvImport(wake, useLast) {
+  const r = await nvCall('/api/tesla/import', 'POST', { wake: !!wake, use_last: !!useLast });
   if (r.ok) {
-    toast(`Navigating to ${r.data.trip?.name || "the car's destination"}`, 'success');
+    const where = r.data.trip?.name || "the car's destination";
+    toast(r.data.saved ? `Navigating to ${where}, on the car's last route` : `Navigating to ${where}`, 'success');
     NVM.fitKey = null;
     await Promise.all([refreshNav(), nvRefreshTesla()]);
     renderNav();
@@ -579,6 +592,17 @@ async function nvImport(wake) {
     showModal('The car is asleep', '<p>Wake it to read its destination? It can take up to a minute.</p>', [
       { label: 'Cancel', action: '', cls: '' },
       { label: 'Wake it', action: 'nvImport(true)', cls: 'btn-primary' },
+    ]);
+    return;
+  }
+  const last = r.data.last;
+  if (last) {
+    // the car keeps no route now: offer the last one it gave
+    const km = NV.state?.metric === false ? `${(last.km / 1.609).toFixed(1)} mi` : `${last.km} km`;
+    showModal("No route on the car", `<p>${escHtml(r.data.error || '')}</p>
+      <p>The last route the car gave goes to <b>${escHtml(last.name)}</b> (${escHtml(km)}, ${escHtml(nvWhen(last.at))}).</p>`, [
+      { label: 'Cancel', action: '', cls: '' },
+      { label: 'Use the last route', action: 'nvImport(false, true)', cls: 'btn-primary' },
     ]);
     return;
   }
@@ -680,6 +704,15 @@ function nvRenderSettings() {
     </section>
     <section class="nv-section">
       <h3 class="nv-h">Routing</h3>
+      <label class="nv-field">Routes come from
+        <select id="nv-routing-choice" onchange="nvSetRouting(this.value)">
+          <option value="auto">Automatic (Mapbox with a token, else comma, else OpenStreetMap)</option>
+          <option value="mapbox">Mapbox (needs a token, live traffic)</option>
+          <option value="comma">comma (needs comma prime)</option>
+          <option value="osm">OpenStreetMap (free, no traffic)</option>
+          <option value="offline">Offline, on the comma (no internet, no traffic)</option>
+        </select>
+      </label>
       <div id="nv-routing" class="nv-muted nv-small"></div>
       <details class="nv-advanced">
         <summary>Advanced: Mapbox token</summary>
@@ -703,12 +736,17 @@ function nvRenderSettingsLive() {
   const s = NV.state;
   const routing = document.getElementById('nv-routing');
   if (!routing || !s) return;
-  routing.textContent = {
+  const choice = document.getElementById('nv-routing-choice');
+  if (choice && document.activeElement !== choice) choice.value = s.routing_choice || 'auto';
+  routing.textContent = 'Now: ' + ({
     mapbox: 'Mapbox, with your token (live traffic).',
     comma: "comma's navigation service (comma prime).",
-    osm: 'The free OpenStreetMap routing service (no live traffic).',
-  }[s.routing] || s.routing;
-  if (NV.tesla?.linked) routing.textContent += " When the destination comes from the car, the car's own route is used.";
+    osm: 'the free OpenStreetMap routing service (no live traffic).',
+    offline: 'the comma itself, from the offline maps (no internet, no traffic). Outside them, OpenStreetMap online.',
+  }[s.routing] || s.routing);
+  if (s.routing_choice === 'mapbox' && !s.mapbox_token_set) routing.textContent += ' Mapbox needs a token (Advanced, below).';
+  if (s.routing_choice === 'comma' && s.routing !== 'comma') routing.textContent += ' comma refused: no comma prime.';
+  if (NV.tesla?.linked) routing.textContent += " A destination from the car always follows the car's own route.";
   document.getElementById('nav-token-saved').innerHTML = s.mapbox_token_set
     ? `Saved token: <code>${escHtml(s.mapbox_token_masked)}</code>` : 'No Mapbox token saved.';
   document.getElementById('nav-token-remove').style.display = s.mapbox_token_set ? '' : 'none';
@@ -776,8 +814,14 @@ function nvRenderTeslaBox() {
       <span><b>Also send places to the car</b><span class="nv-muted nv-small">A place picked here goes to the car's screen too.</span></span></label>
     <div class="nv-action-row">
       <button class="nv-btn" onclick="nvImport(false)">Import the car's destination</button>
-      <button class="nv-btn nv-btn-danger" onclick="nvTeslaSignOut()">Unlink</button>
-    </div>`;
+    </div>
+    <details class="nv-advanced">
+      <summary>Advanced: unlink</summary>
+      <p class="nv-muted nv-small">PitStop forgets the Tesla sign in. Linking again needs a new token.</p>
+      <div class="nv-action-row">
+        <button class="nv-btn nv-btn-danger" onclick="nvTeslaSignOut()">Unlink</button>
+      </div>
+    </details>`;
   if (!v) nvTeslaCars();
 }
 
@@ -861,6 +905,14 @@ async function nvTeslaDoSignOut() {
   const r = await nvCall('/api/tesla/link', 'DELETE');
   if (!r.ok) { toast(r.data.error || 'Could not unlink', 'error'); return; }
   nvLinked(r.data);
+}
+
+async function nvSetRouting(choice) {
+  const r = await nvCall('/api/nav/routing', 'POST', { routing: choice });
+  if (!r.ok) { toast(r.data.error || 'Could not change the routing', 'error'); return; }
+  NV.state = { ...NV.state, routing: r.data.routing, routing_choice: r.data.routing_choice };
+  nvRenderSettingsLive();
+  toast('Routing changed, used from the next route', 'success');
 }
 
 function nvSetOnlineMode(mode) {

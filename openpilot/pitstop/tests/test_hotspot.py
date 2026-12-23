@@ -188,9 +188,11 @@ class TestHandler(unittest.TestCase):
 
   def test_gateway_change_rebuilds_the_rules_for_the_new_subnet(self):
     self.mocks["hotspot_active"].return_value = True
-    res = self.put(Server(), {"gateway": " 192.168.44.1 "})
+    self.server = Server()
+    res = self.put(self.server, {"gateway": " 192.168.44.1 "})
     self.mocks["set_hotspot_gateway"].assert_called_once_with("192.168.44.1")
     self.mocks["apply_hotspot_rules"].assert_called_once_with(True, "192.168.44.1", "192.168.44.0/24")
+    self.assertEqual("192.168.44.1", cast(Any, self.server.params).values["HotspotGateway"])
     self.assertEqual("restarting", res["pending"])
     # networkd restarts the running hotspot itself, no extra background restart
     self.mocks["in_background"].assert_not_called()
@@ -208,6 +210,99 @@ class TestHandler(unittest.TestCase):
     with self.assertRaises(web.HTTPBadRequest):
       self.put(Server(), {"password": "x"})
     self.mocks["in_background"].assert_not_called()
+
+
+class TestConnectionGateway(unittest.TestCase):
+  def gateway_of(self, keyfiles):
+    with mock.patch.object(hotspot.networkd, "read_keyfiles", return_value=keyfiles):
+      return hotspot.connection_gateway()
+
+  def test_reads_the_hotspot_keyfile(self):
+    cp = hotspot.networkd.new_keyfile("weedle-abcd", "longenough", hotspot=True)
+    cp["ipv4"]["address1"] = "192.168.43.1/24"
+    self.assertEqual("192.168.43.1", self.gateway_of([("hotspot.nmconnection", cp)]))
+
+  def test_no_hotspot_keyfile(self):
+    cp = hotspot.networkd.new_keyfile("HomeWifi", "longenough")
+    self.assertIsNone(self.gateway_of([("home.nmconnection", cp), ("hotspot.nmconnection", None)]))
+
+  def test_unreadable_address(self):
+    cp = hotspot.networkd.new_keyfile("weedle-abcd", "longenough", hotspot=True)
+    cp["ipv4"]["address1"] = "garbage"
+    self.assertIsNone(self.gateway_of([("hotspot.nmconnection", cp)]))
+
+
+class TestRestoreGateway(unittest.TestCase):
+  def restore(self, current, saved=None, fail=()):
+    params = FakeParams()
+    if saved is not None:
+      params.values["HotspotGateway"] = saved
+    calls = []
+
+    def set_gateway(ip):
+      calls.append(ip)
+      if ip in fail:
+        raise ValueError("overlaps the home Wi-Fi now")
+      return ipaddress.IPv4Interface(f"{ip}/24")
+
+    with mock.patch.object(hotspot, "connection_gateway", return_value=current), \
+         mock.patch.object(hotspot, "set_hotspot_gateway", side_effect=set_gateway):
+      hotspot.restore_hotspot_gateway(params)
+    return calls, params.values.get("HotspotGateway")
+
+  def test_old_install_leaves_the_factory_address(self):
+    calls, saved = self.restore("192.168.43.1")
+    self.assertEqual(["100.100.0.1"], calls)
+    self.assertIsNone(saved)  # the default is not a choice to remember
+
+  def test_goes_back_to_the_last_value_set(self):
+    self.assertEqual(["10.0.5.1"], self.restore("192.168.43.1", saved="10.0.5.1")[0])
+    self.assertEqual(["10.0.5.1"], self.restore("100.100.0.1", saved="10.0.5.1")[0])
+
+  def test_keeps_a_gateway_chosen_before_it_was_saved(self):
+    calls, saved = self.restore("172.20.0.1")
+    self.assertEqual([], calls)
+    self.assertEqual("172.20.0.1", saved)
+
+  def test_nothing_to_do(self):
+    self.assertEqual([], self.restore("100.100.0.1")[0])
+    self.assertEqual([], self.restore("10.0.5.1", saved="10.0.5.1")[0])
+    self.assertEqual([], self.restore(None)[0])  # no hotspot yet: the device UI makes it
+
+  def test_unusable_saved_value_falls_back_to_the_default(self):
+    calls, saved = self.restore("192.168.43.1", saved="192.168.1.1", fail=("192.168.1.1",))
+    self.assertEqual(["192.168.1.1", "100.100.0.1"], calls)
+    self.assertEqual("192.168.1.1", saved)  # still remembered for when it fits again
+    self.assertEqual(["192.168.1.1"], self.restore("100.100.0.1", saved="192.168.1.1")[0])  # the default is still in use
+
+
+class TestDeviceUiAddress(unittest.TestCase):
+  def test_networkd_keyfile_keeps_the_saved_gateway(self):
+    # the device UI's hotspot goes through networkd: the keyfile carries the gateway set from PitStop
+    from openpilot.system import networkd
+    cp = networkd.new_keyfile("weedle-abcd", "longenough", hotspot=True)
+    self.assertEqual("100.100.0.1/24", cp["ipv4"]["address1"])
+    cp["ipv4"]["address1"] = "10.0.5.1/24"  # what networkd.do_hotspot_gateway writes
+    with mock.patch.object(networkd, "read_keyfiles", return_value=[("hotspot.nmconnection", cp)]):
+      self.assertEqual("10.0.5.1", networkd.hotspot_ip())
+    with mock.patch.object(networkd, "read_keyfiles", return_value=[]):
+      self.assertEqual("100.100.0.1", networkd.hotspot_ip())
+
+
+class TestRestartInPlace(unittest.TestCase):
+  def test_execs_the_manager_launcher(self):
+    with mock.patch.object(handlers.os, "execv") as execv, mock.patch.object(handlers.time, "sleep"):
+      handlers.restart_in_place()
+    exe, args = execv.call_args[0]
+    self.assertEqual(handlers.sys.executable, exe)
+    self.assertIn("launcher('openpilot.pitstop.server', 'pitstop')", args[-1])
+
+  def test_endpoint_replies_before_restarting(self):
+    with mock.patch.object(handlers.threading, "Thread") as thread:
+      res = asyncio.run(Server().handle_pitstop_restart(None))
+    self.assertEqual("restarting", json.loads(res.text)["status"])
+    thread.assert_called_once_with(target=handlers.restart_in_place, daemon=True)
+    thread.return_value.start.assert_called_once()
 
 
 if __name__ == "__main__":

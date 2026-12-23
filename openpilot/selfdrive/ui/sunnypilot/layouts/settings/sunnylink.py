@@ -328,7 +328,8 @@ class SunnylinkLayout(Widget):
 
       elif finished and restore_status == custom.BackupManagerSP.Status.completed:
         self._restore_in_progress = False
-        dialog = ConfirmDialog(tr("Settings restored. Confirm to restart the interface."), tr("OK"), cancel_text="", callback=lambda _: gui_app.request_close())
+        dialog = ConfirmDialog(tr("Settings restored. Confirm to restart the interface."), tr("OK"), cancel_text="",
+                               callback=lambda _: gui_app.request_restart())
         gui_app.push_widget(dialog)
 
       else:

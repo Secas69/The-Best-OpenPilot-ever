@@ -249,7 +249,7 @@ class SunnylinkLayoutMici(NavScroller):
         self._restore_in_progress = False
         gui_app.push_widget(BigConfirmationDialog(
           title="slide to restart", icon=gui_app.texture("icons_mici/settings/device/reboot.png", 64, 64),
-          confirm_callback=lambda: gui_app.request_close()))
+          confirm_callback=lambda: gui_app.request_restart()))
 
       else:
         # the request was never picked up or its result was lost, cancel it and allow a retry

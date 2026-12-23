@@ -19,7 +19,8 @@ from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.selfdrive.navigation.helpers import latest_position
 from openpilot.selfdrive.navigation.mapsd import MapsD
 from openpilot.selfdrive.navigation.osrm import OSRM_HOST, osrm_to_mapbox
-from openpilot.selfdrive.navigation.navd import REROUTE_COUNTER_MIN, ROUTE_RESEND_PERIOD, RouteEngine, set_banner
+from openpilot.selfdrive.navigation.navd import (DEVICE_ROUTE_TRIES, DEVICE_ROUTE_WAIT, REROUTE_COUNTER_MIN, ROUTE_RESEND_PERIOD, RouteEngine,
+                                                set_banner)
 from openpilot.selfdrive.navigation.pmtiles import PMTiles, decode_directory, tile_id
 from openpilot.selfdrive.navigation.renderer import MAJOR, MEDIUM, MINOR, SIZE, STREET, TRACK, MapRenderer, draw_segments, mercator, project, stroke_widths
 from openpilot.selfdrive.navigation.route import RouteTracker
@@ -95,6 +96,7 @@ def route_engine(sm, pm, values):
   params = MagicMock()
   params.get.side_effect = values.get
   params.remove.side_effect = lambda key: values.pop(key, None)
+  params.put.side_effect = values.__setitem__
   with patch('openpilot.selfdrive.navigation.navd.Api') as api:
     api.return_value.get_token.return_value = 'test-token'
     return RouteEngine(sm, pm, params=params)
@@ -261,7 +263,7 @@ class TestRemoteTiles(TileServerCase):
 class TestRouteEngine(unittest.TestCase):
   def setUp(self):
     self.pm = MagicMock()
-    self.values = {'NavDestination': {'latitude': 0, 'longitude': 0.002}, 'LanguageSetting': 'main_en'}
+    self.values: dict = {'NavDestination': {'latitude': 0, 'longitude': 0.002}, 'LanguageSetting': 'main_en'}
     self.sm = MagicMock()
     self.sm.valid = dict.fromkeys(('gpsLocation', 'gpsLocationExternal'), True)
     self.sm.logMonoTime = dict.fromkeys(self.sm.valid, time.monotonic_ns())
@@ -404,10 +406,73 @@ class TestRouteEngine(unittest.TestCase):
       self.engine.calculate_route((0.002, 0))
       self.assertEqual(get.call_count, 1)
     self.values['NavRouteOverride'] = self.override(version=2)
-    self.engine.last_position = (0, 0.002)  # 220 m away from it: off that route
+    self.engine.last_position = (0, 0.002)  # 220 m away from it: off the car's route
     with patch('requests.get', return_value=self.response) as get:
+      # the car reroutes by itself: ask PitStop for its new route a few times before routing online
+      for attempt in range(1, DEVICE_ROUTE_TRIES + 1):
+        self.engine.calculate_route((0.002, 0))
+        request = self.values['NavRouteRequest']
+        assert isinstance(request, dict)
+        self.assertEqual(request['try'], attempt)
+        self.assertEqual(request['from'], {'latitude': 0.002, 'longitude': 0, 'bearing': 90})
+        self.assertEqual(self.engine.recompute_hold, DEVICE_ROUTE_WAIT)
+      get.assert_not_called()
       self.engine.calculate_route((0.002, 0))
       self.assertEqual(get.call_count, 1)
+
+  def test_device_route_tries_start_over(self):
+    self.values['NavRouteOverride'] = self.override()
+    self.engine.last_position = (0, 0.002)
+    self.engine.calculate_route((0.002, 0))
+    self.assertEqual(self.engine.device_route_tries, 1)
+    self.engine.last_position = (0.0005, 0)  # back on it
+    self.engine.calculate_route((0.002, 0))
+    self.assertEqual(self.engine.device_route_tries, 0)
+
+  def test_offline_routing_asks_pitstop(self):
+    self.values['NavRouting'] = 'offline'
+    with patch('requests.get', return_value=self.response) as get:
+      for attempt in range(1, DEVICE_ROUTE_TRIES + 1):
+        self.engine.calculate_route((0.002, 0))
+        request = self.values['NavRouteRequest']
+        assert isinstance(request, dict)
+        self.assertEqual((request['kind'], request['try']), ('offline', attempt))
+      get.assert_not_called()
+      # PitStop's answer is used like any route made on the device
+      self.values['NavRouteOverride'] = {**self.override(), 'source': 'offline'}
+      self.engine.calculate_route((0.002, 0))
+      get.assert_not_called()
+      self.assertEqual(self.engine.route[1]['name'], 'B St')
+      # nothing from PitStop for a new destination: OpenStreetMap online after the tries
+      self.values.pop('NavRouteOverride')
+      self.engine.nav_destination = None
+      self.engine.device_route_tries = DEVICE_ROUTE_TRIES
+      empty = MagicMock(status_code=200)
+      empty.json.return_value = {'code': 'Ok', 'routes': []}
+      get.return_value = empty
+      self.engine.calculate_route((0.003, 0))
+    self.assertTrue(get.call_args.args[0].startswith(OSRM_HOST))
+
+  def test_routing_choice(self):
+    self.assertEqual(self.engine.routing(), 'comma')
+    self.engine.mapbox_token = 'pk.mine'
+    self.assertEqual(self.engine.routing(), 'mapbox')
+    for choice, expected in (('osm', 'osm'), ('comma', 'comma'), ('mapbox', 'mapbox'), ('nonsense', 'mapbox')):
+      self.values['NavRouting'] = choice
+      self.assertEqual(self.engine.routing(), expected)
+    self.engine.mapbox_token = None
+    self.values['NavRouting'] = 'mapbox'  # no token: comma, then OpenStreetMap once comma refuses
+    self.assertEqual(self.engine.routing(), 'comma')
+    self.engine.comma_refused = True
+    self.assertEqual(self.engine.routing(), 'osm')
+    self.values['NavRouting'] = 'offline'
+    self.assertEqual(self.engine.routing(), 'offline')
+    self.values['NavRouting'] = 'osm'
+    empty = MagicMock(status_code=200)
+    empty.json.return_value = {'code': 'Ok', 'routes': []}
+    with patch('requests.get', return_value=empty) as get:
+      self.engine.calculate_route((0.002, 0))
+    self.assertTrue(get.call_args.args[0].startswith(OSRM_HOST))
 
   def test_new_device_route_is_picked_up(self):
     self.load_route()

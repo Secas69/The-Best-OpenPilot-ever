@@ -240,6 +240,8 @@ class BackupManagerSP:
     """Main thread for backup management."""
     rk = Ratekeeper(1, print_delay_threshold=None)
 
+    # a finished run keeps its completed or failed status until the next one starts: the UI reads it after the
+    # request is cleared, and an idle reset in between used to read as a success
     while True:
       try:
         # Check for backup command

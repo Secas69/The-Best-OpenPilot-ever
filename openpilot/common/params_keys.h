@@ -148,6 +148,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"NavDestination", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, JSON}},
     {"NavMapboxToken", {PERSISTENT, STRING}},  // a user's own Mapbox token for routing, used over comma's
     {"NavRouteOverride", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, JSON}},  // a route made on the device (PitStop), see navd
+    {"NavRouteRequest", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, JSON}},  // navd asking PitStop for a new route made on the device
+    {"NavRouting", {PERSISTENT, STRING, "auto"}},  // who routes: auto, mapbox, comma, osm or offline (PitStop, on the offline maps)
     {"NavigationEnabled", {PERSISTENT, BOOL, "0"}},
     {"Offroad_ChestnutModelError", {CLEAR_ON_MANAGER_START, JSON}},
     {"Offroad_Pairing", {CLEAR_ON_MANAGER_START, JSON}},
@@ -161,6 +163,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // pitstop params
     {"PitStopEnabled", {PERSISTENT | BACKUP, BOOL}},
     {"HotspotTeslaOnline", {PERSISTENT | BACKUP, BOOL, "1"}},
+    {"HotspotGateway", {PERSISTENT | BACKUP, STRING}},
 
     // --- sunnypilot params --- //
     {"ApiCache_DriveStats", {PERSISTENT, JSON}},
@@ -278,7 +281,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HyundaiLongitudinalTuning", {PERSISTENT | BACKUP, INT, "0"}},
     {"SubaruStopAndGo", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"SubaruStopAndGoManualParkingBrake", {PERSISTENT | BACKUP, BOOL, "0"}},
-    {"TeslaCoopSteering", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"TeslaCoopSteering", {PERSISTENT | BACKUP, BOOL, "1"}},
     {"TeslaMadsScreenButton", {PERSISTENT | BACKUP, INT, "0"}},
     {"TeslaSetSpeedFollowsLimit", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"TeslaAutoHeight", {PERSISTENT | BACKUP, BOOL, "0"}},

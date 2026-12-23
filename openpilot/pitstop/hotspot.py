@@ -19,6 +19,8 @@ from .constants import DEFAULT_GATEWAY, HOTSPOT_IP, HOTSPOT_SUBNET
 logger = logging.getLogger("pitstop")
 
 MIN_PASSWORD_LENGTH = 8  # WPA2's minimum, the device UI's MIN_PASSWORD_LENGTH
+GATEWAY_KEY = "HotspotGateway"  # the last gateway set from PitStop
+FACTORY_GATEWAY = "192.168.43.1"  # what comma's software gives the hotspot, still on older installs
 
 
 def tethering_ssid() -> str:
@@ -88,6 +90,17 @@ def hotspot_address() -> tuple[str, str]:
     return ip, str(ipaddress.IPv4Interface(f"{ip}/24").network)
   except ValueError:
     return HOTSPOT_IP, HOTSPOT_SUBNET
+
+
+def connection_gateway() -> str | None:
+  """The gateway the hotspot keyfile asks for, None when there is no hotspot keyfile or no address."""
+  for _, cp in networkd.read_keyfiles():
+    if cp is not None and networkd.is_hotspot(cp):
+      try:
+        return str(ipaddress.IPv4Interface(cp["ipv4"]["address1"]).ip)
+      except (KeyError, ValueError):
+        return None
+  return None
 
 
 def hotspot_active() -> bool:
@@ -176,9 +189,39 @@ def check_gateway(ip: str, taken: list[ipaddress.IPv4Network]) -> ipaddress.IPv4
 def set_hotspot_gateway(ip: str) -> ipaddress.IPv4Interface:
   _, subnet = hotspot_address()
   iface = check_gateway(ip, other_networks(subnet))
+  # networkd writes the gateway into the hotspot keyfile and restarts a running hotspot on the new address
   request_networkd("hotspot_gateway", str(iface.ip), tethering_ssid())
   logger.info(f"[HOTSPOT] gateway set to {iface.ip}")
   return iface
+
+
+def wanted_gateway(params, current: str | None) -> str:
+  """The last gateway set from PitStop; else the keyfile's own if someone chose it; else the default."""
+  saved = params.get(GATEWAY_KEY)
+  if saved:
+    return saved
+  if current is not None and current != FACTORY_GATEWAY:
+    params.put(GATEWAY_KEY, current)  # set before PitStop kept a record of it: keep it
+    return current
+  return DEFAULT_GATEWAY
+
+
+def restore_hotspot_gateway(params) -> None:
+  """At startup: put the hotspot on the last gateway set, or the default, so an old install loses comma's factory one."""
+  current = connection_gateway()
+  if current is None:
+    return  # no hotspot yet: the device UI creates it with the default
+  for want in dict.fromkeys((wanted_gateway(params, current), DEFAULT_GATEWAY)):  # the default if the saved one can't be used now
+    if want == current:
+      return
+    try:
+      set_hotspot_gateway(want)
+      break
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+      logger.warning(f"[HOTSPOT] couldn't move the gateway from {current} to {want}: {e}")
+  else:
+    return
+  logger.info(f"[HOTSPOT] gateway moved from {current} to {want} at startup")
 
 
 def in_background(fn, *args) -> None:
