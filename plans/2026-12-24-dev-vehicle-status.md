@@ -31,9 +31,10 @@ instead of showing stale or guessed values.
   `cruiseState` (`enabled`/`available`/`speed`/`standstill`/`nonAdaptive`), `accFaulted` (12/15),
   `gasPressed`, `brakePressed`, `standstill`, `doorOpen`, `seatbeltUnlatched`, `leftBlinker`/
   `rightBlinker`, `leftBlindspot`/`rightBlindspot` (12/15). `wheelSpeeds`, `fuelGauge` and `charging`
-  are not populated by any real brand; `parkingBrake` (7/15), `espDisabled` (8/15), `stockAeb` (9/15)
-  and `stockLkas` (1/15) have too little coverage and cannot be told apart from an unsupported
-  default `false`, so they are not shown as rows.
+  are not populated by any real brand; `parkingBrake` (7/15), `espDisabled` (8/15), `stockAeb` (9/15),
+  `stockFcw` (7/15) and `stockLkas` (1/15) have too little coverage and cannot be told apart from an
+  unsupported default `false`. They are still shown, but only in the separate "Unreliable" section at
+  the very bottom of the screen, so they are not read as trustworthy status.
 - Static `CarParams` info for all cars: `brand`, `carFingerprint`, `fuzzyFingerprint`, `pcmCruise`,
   `openpilotLongitudinalControl`, `alphaLongitudinalAvailable`, `steerControlType`, `radarUnavailable`,
   `passive`, `dashcamOnly`, `notCar`. `CarParamsSP.neuralNetworkLateralControl.model.name` names the
@@ -85,14 +86,29 @@ instead of showing stale or guessed values.
 - The callback pushes a new `VehicleStatusDialog` (Widget) on the GUI stack, like the Error Log
   dialog.
 - The dialog is a dark modal panel (same style as `ConfirmDialog`, rich layout): title, scrollable
-  status list and a "Close" button (plus ESC) that calls `gui_app.pop_widget()`.
+  body and a "Close" button (plus ESC) that calls `gui_app.pop_widget()`.
 - Data refreshes at 5 Hz while the dialog is open (throttled in `_update_state()`); rendering
   happens every frame and scrolling stays smooth. Values are collected by a pure function taking the
   `ui_state.sm` style message access plus `CarParams`, `CarParamsSP` and the metric flag, so it can
   be unit tested without a window.
-- Rows are grouped by section. Each row shows a label on the left and a value on the right, colored
-  by severity: green = healthy / expected, yellow = warning / unavailable / no data, red = fault,
-  neutral = plain information.
+- The body is not just a plain text list. It is built from a small set of reusable drawing pieces so
+  the state is readable at a glance without getting crowded:
+  - a row of colored status tiles at the top (CAN, panda, radar, GPS, openpilot, thermal): each a
+    rounded dark tile with a short label and a colored dot/value, green = ok, yellow = warning /
+    unavailable / no data, red = fault;
+  - a compact car diagram for the parking sensors and blind spots: a simple top-down car silhouette
+    drawn with raylib shapes (rounded body rectangle plus a small front windscreen shape and wheel
+    hints), with the six front and six rear distances as small colored boxes with the cm text
+    placed around the outline (front left to right above the car, rear left to right below), color
+    = grey nothing in range, green/yellow/red by distance, dark "off" for 511; two blind spot
+    markers left and right of the car show the openpilot blind spot flags for all cars and, on
+    Tesla HW1, the raw DAS levels; the diagram shows "No data" for cars without parking sensor
+    data;
+  - for the remaining sections compact key/value rows in two columns (label left, value right,
+    colored by severity), with section headings and thin separators, at most one or two rows per
+    concept so the screen stays light.
+- The last section, titled "Unreliable", sits below everything else and is visually dimmed with a
+  short note that the car may not report these values and `false` can also mean "not supported".
 - Missing or invalid services show "No data" instead of stale values (`sm.alive`/`sm.valid`
   checks). Rows from model-specific sources (body readouts, parking sensors, raw DAS blind spot)
   show "No data" / "n/a" on cars that do not provide them.
@@ -129,12 +145,20 @@ Sections and rows (generic sources first, model-specific sources marked):
    otherwise "No fix"), horizontal accuracy in m. No coordinates are shown.
 8. Device (all cars): thermal status, max temperature, free space, memory usage, CPU usage (highest
    core from `cpuUsagePercent`), power draw.
-9. Parking sensors (Tesla HW1, from `carStateSP.body`): front six distances left to right and rear
-   six distances left to right; cm, "-" for 500 (nothing in range), "off" for 511 (sensor off),
-   "No data" when the list is empty or `body.valid` is false.
+9. Parking sensors and blind spot diagram (Tesla HW1 parking sensor data, from `carStateSP.body`):
+   front six distances left to right and rear six distances left to right around the car outline;
+   cm, "-" for 500 (nothing in range), "off" for 511 (sensor off), "No data" when the list is empty
+   or `body.valid` is false. Blind spot markers use `carState.leftBlindspot`/`rightBlindspot` for all
+   cars and, on Tesla HW1, the raw DAS levels from
+   `carStateSP.dasBlindSpotRearLeft`/`dasBlindSpotRearRight` (NO_WARNING / WARNING_LEVEL_1 /
+   WARNING_LEVEL_2 / SNA, or "n/a" for 255).
 10. Body (Tesla HW1, from `carStateSP.body`, "No data" when `body.valid` is false): cabin and
     outside temperature, accelerator pedal, brake stroke, motor torque and rpm, car config (AWD,
     air suspension, RHD, country).
+11. Unreliable (all cars, at the very bottom): the low-coverage or never-populated `CarState`
+    fields `wheelSpeeds` (front left/right, rear left/right in m/s or mph), `fuelGauge`,
+    `charging`, `parkingBrake`, `espDisabled`, `stockAeb`, `stockFcw`, `stockLkas`, shown as plain
+    yes/no values in a dimmed section with the note that unsupported values read as false / 0.
 
 ## Scope
 
@@ -151,7 +175,9 @@ Sections and rows (generic sources first, model-specific sources marked):
     tests with fake messages for all sections (vehicle profile and state, CAN/panda states and bus
     status derivation, radar errors and points, openpilot/MADS/events, blind spot flags and raw DAS
     levels plus 255, calibration validity, GPS fix, device values, parking sensor 500/511/empty
-    handling, body invalid, missing services, metric/imperial).
+    handling, body invalid, unreliable values, missing services, metric/imperial) plus pure layout
+    helpers for the status tiles, sensor box colors and the car diagram sensor positions (so the
+    diagram geometry and color mapping are tested without a window).
 - Submodules:
   - `opendbc_repo` (`Secas69/opendbc` branch `hw1`):
     - `opendbc/car/structs.py`: `CarStateSP.dasBlindSpotRearLeft`/`dasBlindSpotRearRight` (default 255).
@@ -163,8 +189,7 @@ Sections and rows (generic sources first, model-specific sources marked):
       same task.
 - Out of scope: changing blind spot detection (`BSM_CARS` stays Model S HW1), parsing
   `PARK_sdiBlindSpotLeft`/`PARK_sdiBlindSpotRight` from `PARK_status2`, extra Bosch radar
-  diagnostics, low-coverage or never-populated `CarState` fields (`wheelSpeeds`, `fuelGauge`,
-  `charging`, `parkingBrake`, `espDisabled`, `stockAeb`/`stockFcw`/`stockLkas`), an onroad HUD
+  diagnostics, reworking the unreliable `CarState` fields or gating them per brand, an onroad HUD
   overlay, PitStop pages, new params or manual translations, the mici developer layout.
 
 ## Steps
@@ -176,10 +201,11 @@ Sections and rows (generic sources first, model-specific sources marked):
 - [ ] Add `radarTracks` to the UI `SubMaster` list in `openpilot/selfdrive/ui/ui_state.py`.
 - [ ] Implement the pure status collector and value/severity formatting in
       `openpilot/selfdrive/ui/sunnypilot/layouts/settings/vehicle_status.py` for all sections,
-      including the generic rows, raw DAS blind spot mapping, calibration, GPS, device and the
-      standalone parking sensor formatting.
-- [ ] Implement `VehicleStatusDialog` (dark panel, title, scroller with section headers and status
-      rows, 5 Hz refresh, Close button, ESC).
+      including the generic rows, raw DAS blind spot mapping, calibration, GPS, device, the
+      standalone parking sensor formatting and the "Unreliable" values.
+- [ ] Implement `VehicleStatusDialog` (dark panel, title, scroller with top status tiles, car
+      diagram for parking sensors and blind spots, compact section rows, dimmed "Unreliable" section
+      at the bottom, 5 Hz refresh, Close button, ESC).
 - [ ] Add the "Vehicle Status" row below "Error Log" in `DeveloperLayoutSP` and push the dialog in
       its callback.
 - [ ] Add unit tests for the collector/formatter.
