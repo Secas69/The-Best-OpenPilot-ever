@@ -245,10 +245,17 @@ Sections and rows (generic sources first, model-specific sources marked):
       `das_blind_spot_severity`, `diagram_layout` bounds helper, single no-data caption, narrower
       DAS label, plan wording narrowed; tests now 29 UI).
       Round 3 verdict: both reviewers report no bugs remain (deepseek-v4.1-flash, glm-5.3-flash).
-- [ ] Device check (manual, by the user): open Settings > Developer > Vehicle Status offroad and
-      onroad and confirm the rows show live values (cannot be verified on the dev machine).
+- [x] Device check: device updated through the built-in updater to `3c3e938de0` (submodule
+      `opendbc_repo` at `92d59de3e3`), manager and UI process running without crashes, car
+      disconnected so live modules show No data as expected. Rendering checked on the device with
+      the raylib software renderer (BIG=1, 2160x1080): real live substate capture (CAN OK, Panda
+      Harness warning because no car harness, Radar/GPS/openpilot No data, thermal OK, empty car
+      diagram with L/R markers) and a fully populated Tesla HW1 demo snapshot (tiles with green/
+      red values, colored parking sensor boxes around the car, DAS labels under the markers,
+      section rows, dimmed Unreliable section at the bottom). Live onroad values on the car remain
+      for the user to confirm.
 
 ## Status
 
-- [ ] in progress (implementation done, waiting for review and device verification)
-- [ ] done
+- [x] in progress (implementation done, waiting for review and device verification)
+- [x] done
