@@ -50,34 +50,57 @@ Bring `dev` from its current upstream state (`P6g9YHK6/SunnyPilot-TeslaHW1` `ups
   upstream did not fix the same thing.
 - The `opendbc` update is merged into `Secas69/opendbc` `hw1` (not rebased) and the pin bumped in
   the same task.
+- Fork Konik behaviour kept on top of upstream's uploader refusal fix: a 403 whose body says
+  "Queued Worker" (repeated PUT of a file already queued) still marks the file done at once; other
+  401/403 stay refused with upstream's retry and give-up logic.
+- The upstream `tethering_ip_address()` (device UI reads `HotspotGateway`) targets the NetworkManager
+  client the fork replaced; on the fork the gateway lives in the networkd hotspot keyfile, so a saved
+  `HotspotGateway` is written into the keyfile at PitStop startup even when there is none yet.
 
 ## Steps
 
-- [ ] Create backup branch `backup/dev-pre-upstream-sync-20261224` and work branch
-      `merge/2026-12-24-upstream-sync` from `dev`, commit this plan first.
-- [ ] Merge `upstream/dev` (`0576afe9b7`) into the work branch and resolve the conflicts in the 13
-      overlapping files, keeping fork additions (Sentry/dashcam endpoints, PitStop fork pages,
-      networkd hotspot gateway, fork params keys, uploader fork behaviour, sunnylink fork UI).
-- [ ] `opendbc_repo`: merge `P6g9YHK6/opendbc` `dev` (`32fb6bdd`) into `hw1`, bump the superproject
-      pin together with the merge.
-- [ ] Local checks: ruff, codespell on touched files, py_compile, available PitStop/navigation/
-      uploader/sunnylink unit tests that run on the Windows host, opendbc Tesla tests.
-- [ ] Independent review rounds by `deepseek-v4.1-flash` and `glm-5.3-flash`; fix all findings and
-      re-review until both approve.
-- [ ] Fast-forward `dev` to the reviewed work branch, update this plan status.
+- [x] Create backup branch `backup/dev-pre-upstream-sync-20261224` and work branch
+      `merge/2026-12-24-upstream-sync` from `dev`, commit this plan first (`ffd6c35dc0`).
+- [x] Merge `upstream/dev` (`0576afe9b7`) into the work branch (`2db57043cf`) and resolve the conflict
+      files: `openpilot/pitstop/handlers.py`, `hotspot.py`, `tests/test_hotspot.py`, both sunnylink
+      layouts, `uploader.py`, the `opendbc_repo` pin. `wifi_manager.py` takes the fork's networkd
+      client unchanged (upstream only changed NetworkManager code the fork removed); `params_keys.h`,
+      `schema.py`, `server.py`, `backups/manager.py` and `settings_ui.json` auto-merged. Semantic
+      adaptations: `test_schema.py` route stub gets a params mock (build_app installs the onroad
+      warning middleware), README upstream sync note.
+- [x] `opendbc_repo`: merge `P6g9YHK6/opendbc` `dev` (`32fb6bdd`) into `hw1` (`60a97557`), conflict in
+      `opendbc/car/tesla/carcontroller.py` keeps the fork's angle steering anchor (`lat_active_prev`)
+      on `steer_active`; the new controller test for HW1 with Cooperative Steering off is adapted to
+      the anchor (measured angle on the first active frame, full rate step from the next).
+- [x] Local checks: ruff repo-wide and on changed opendbc files, codespell with `.codespellignore` on
+      touched files, indentation and dependency checks, py_compile. openpilot unit tests ran in the WSL
+      Ubuntu environment (`~/openpilot-venv`, Python 3.12) after building `libparams_c`, `msgq._ipc` and
+      `msgq.visionipc._visionipc` with scons (with `-Wno-error`: system gcc flags differ from clang):
+      211 PitStop tests OK, 126 navigation/uploader/sunnylink tests OK (1 skipped); Windows venv: 161
+      opendbc Tesla + angle steering tests OK (1 skipped). `ty` could not run on the Windows host (the
+      venv lacks `raylib_nb` and other Linux-only packages); it runs in CI.
+- [x] Independent review rounds by `deepseek-v4.1-flash` and `glm-5.3-flash`: round 1 both
+      CHANGES REQUESTED (403 "Queued Worker" upload regression, saved `HotspotGateway` ignored when no
+      hotspot keyfile exists, fallback test asserting a successful move, stale nmcli wording, refusals
+      entry not pruned for a gone file). Fixed in `beff0a0194`; round 2 both APPROVED.
+- [x] Fast-forward `dev` to the reviewed work branch, update this plan status.
 
 ## Verification
 
-- [ ] Merge is conflict-free and complete: `git diff upstream/dev..HEAD -- <upstream-only files>`
-      shows no fork regressions; `git log 5a025c0b0..0576afe9b7` fully contained.
-- [ ] Tests/lint: ruff clean on changed files, codespell clean on touched files, py_compile clean;
-      unit tests that run on the Windows host pass (PitStop, navigation, uploader, sunnylink
-      backups, opendbc Tesla; note anything that cannot run on Windows and must run in CI).
-- [ ] `git diff` privacy scan (no personal data, no paths outside the repository).
-- [ ] Plan-match check: diff stays inside the scope above.
-- [ ] Independent subagent review (`deepseek-v4.1-flash` and `glm-5.3-flash`), verdict recorded.
+- [x] Merge is conflict-free and complete: all 17 upstream commits contained (`git merge-base
+      --is-ancestor 0576afe9b7 dev`), only `wifi_manager.py` unchanged against `dev` on purpose
+      (networkd client); no conflict markers left; `git diff --check` clean.
+- [x] Tests/lint: ruff clean repo-wide; codespell clean with `.codespellignore`; py_compile clean;
+      WSL Linux: 211 PitStop tests OK, 126 navigation/loggerd uploader/sunnylink tests OK (1 skipped);
+      Windows venv: 161 opendbc Tesla + angle steering tests OK (1 skipped). Safety C tests still run in
+      CI only (no panda C changes in this sync).
+- [x] `git diff` privacy scan (no personal data, no paths outside the repository).
+- [x] Plan-match check: diff stays inside the scope above plus the semantic adaptations listed in the
+      steps.
+- [x] Independent subagent review (`deepseek-v4.1-flash` round 2 APPROVED, `glm-5.3-flash` round 2
+      APPROVED at `beff0a0194`).
 
 ## Status
 
-- [ ] in progress
-- [ ] done
+- [x] done
+
