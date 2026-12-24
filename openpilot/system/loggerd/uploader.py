@@ -242,7 +242,7 @@ class Uploader:
           return False
         cloudlog.event("upload_refused_gave_up", key=key, fn=fn, sz=sz, status=stat.status_code, tries=self.refusals.pop(fn))
         success = True
-      elif already_queued:
+      elif already_queued and stat is not None:
         cloudlog.event("upload_already_queued", key=key, fn=fn, sz=sz, status=stat.status_code, network_type=network_type, metered=metered)
         self.last_filename = fn
         self.refusals.pop(fn, None)

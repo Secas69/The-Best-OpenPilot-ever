@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+from typing import Any, cast
 from unittest import mock
 
 from openpilot.cereal import custom
@@ -31,7 +32,8 @@ def run_loops(requests_per_loop, restore_ok=True):
   m = backup_manager.BackupManagerSP.__new__(backup_manager.BackupManagerSP)
   m.backup_status = m.restore_status = Status.idle
   m.progress, m.operation, m.last_error = 0.0, None, ""
-  m.params = FakeParams({})
+  fake_params = FakeParams({})
+  m.params = cast(Any, fake_params)
   sent = []
   m._report_status = lambda: sent.append((m.backup_status, m.restore_status))
 
@@ -45,11 +47,11 @@ def run_loops(requests_per_loop, restore_ok=True):
 
   m.create_backup, m.restore_backup = create_backup, restore_backup
   loops = iter(requests_per_loop)
-  m.params.values.update(next(loops))
+  fake_params.values.update(next(loops))
 
   def keep_time():
     try:
-      m.params.values.update(next(loops))
+      fake_params.values.update(next(loops))
     except StopIteration:
       raise Stop from None
 
@@ -59,7 +61,7 @@ def run_loops(requests_per_loop, restore_ok=True):
       asyncio.run(m.main_thread())
     except Stop:
       pass
-  return sent, m.params.values
+  return sent, fake_params.values
 
 
 class TestStatusLatch(unittest.TestCase):
