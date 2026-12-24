@@ -48,6 +48,12 @@ class FakeResponse:
 
 REFUSED_CODES = (401, 403)
 MAX_REFUSALS = 3
+QUEUED_WORKER_MARKER = "queued worker"  # Konik answers a repeated PUT of a file it already has queued with 403 and this body
+
+
+def is_already_queued(stat) -> bool:
+  """The backend already has the file (Konik's 403 "Queued Worker"): the upload did happen, mark it done."""
+  return stat is not None and stat.status_code == 403 and QUEUED_WORKER_MARKER in str(getattr(stat, "text", "") or "").lower()
 
 
 def get_directory_sort(d: str) -> list[str]:
@@ -204,6 +210,7 @@ class Uploader:
       sz = os.path.getsize(fn)
     except OSError:
       cloudlog.exception("upload: getsize failed")
+      self.refusals.pop(fn, None)  # the file is gone (deleter): don't keep counting it
       return False
 
     cloudlog.event("upload_start", key=key, fn=fn, sz=sz, network_type=network_type, metered=metered)
@@ -224,7 +231,8 @@ class Uploader:
       except Exception as e:
         last_exc = (e, traceback.format_exc())
 
-      refused = stat is not None and stat.status_code in REFUSED_CODES
+      already_queued = is_already_queued(stat)
+      refused = stat is not None and stat.status_code in REFUSED_CODES and not already_queued
       if refused:
         # a refusal transferred nothing: try again with a fresh upload URL, and only give the file up after a few
         # refusals, so one the server never takes can't hold up the files behind it forever
@@ -233,6 +241,11 @@ class Uploader:
           cloudlog.event("upload_refused", key=key, fn=fn, sz=sz, status=stat.status_code, tries=self.refusals[fn])
           return False
         cloudlog.event("upload_refused_gave_up", key=key, fn=fn, sz=sz, status=stat.status_code, tries=self.refusals.pop(fn))
+        success = True
+      elif already_queued:
+        cloudlog.event("upload_already_queued", key=key, fn=fn, sz=sz, status=stat.status_code, network_type=network_type, metered=metered)
+        self.last_filename = fn
+        self.refusals.pop(fn, None)
         success = True
       elif stat is not None and stat.status_code in (200, 201, 412):
         self.last_filename = fn

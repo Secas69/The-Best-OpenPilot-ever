@@ -45,7 +45,7 @@ class TestServeForever(unittest.TestCase):
 class TestOptionalStep(unittest.TestCase):
   def test_failure_is_logged_not_raised(self):
     with self.assertLogs("pitstop", level="ERROR") as logs:
-      server._optional_step("hotspot rules", mock.Mock(side_effect=RuntimeError("nmcli missing")))
+      server._optional_step("hotspot rules", mock.Mock(side_effect=RuntimeError("iptables missing")))
     self.assertIn("hotspot rules failed at startup", logs.output[0])
 
   def test_passes_arguments(self):

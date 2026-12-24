@@ -210,7 +210,15 @@ def restore_hotspot_gateway(params) -> None:
   """At startup: put the hotspot on the last gateway set, or the default, so an old install loses comma's factory one."""
   current = connection_gateway()
   if current is None:
-    return  # no hotspot yet: the device UI creates it with the default
+    # no hotspot keyfile yet: the device UI creates it, so write a gateway saved from PitStop (or restored from a
+    # backup) into a keyfile now instead of leaving it to the default
+    saved = params.get(GATEWAY_KEY)
+    if saved:
+      try:
+        set_hotspot_gateway(saved)
+      except (OSError, subprocess.SubprocessError, ValueError) as e:
+        logger.warning(f"[HOTSPOT] couldn't set the saved gateway {saved}: {e}")
+    return
   for want in dict.fromkeys((wanted_gateway(params, current), DEFAULT_GATEWAY)):  # the default if the saved one can't be used now
     if want == current:
       return

@@ -7,8 +7,9 @@ from openpilot.system.loggerd import uploader
 
 
 class Resp:
-  def __init__(self, code):
+  def __init__(self, code, text=""):
     self.status_code = code
+    self.text = text
     self.request = mock.Mock(headers={"Content-Length": "4"})
 
 
@@ -24,8 +25,8 @@ class TestRefusedUpload(unittest.TestCase):
     self.setxattr = p.start()
     self.addCleanup(p.stop)
 
-  def upload(self, code):
-    self.up.do_upload = mock.Mock(return_value=Resp(code))
+  def upload(self, code, text=""):
+    self.up.do_upload = mock.Mock(return_value=Resp(code, text))
     return self.up.upload("qlog", "seg/qlog.zst", self.fn, 1, False)
 
   def test_success_marks_uploaded(self):
@@ -54,6 +55,17 @@ class TestRefusedUpload(unittest.TestCase):
   def test_412_still_ignored_and_marked(self):
     self.assertTrue(self.upload(412))
     self.setxattr.assert_called_once()
+
+  def test_queued_worker_403_is_marked_done(self):
+    # Konik answers a repeated PUT of an already queued file with 403 "Queued Worker": nothing was lost
+    self.assertFalse(self.upload(403))
+    self.assertTrue(self.upload(403, "Queued Worker"))
+    self.setxattr.assert_called_once()
+    self.assertEqual({}, self.up.refusals)
+
+  def test_other_403_is_still_refused(self):
+    self.assertFalse(self.upload(403, "Forbidden"))
+    self.setxattr.assert_not_called()
 
   def test_server_error_not_marked(self):
     self.assertFalse(self.upload(500))

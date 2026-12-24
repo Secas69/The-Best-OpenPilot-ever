@@ -192,8 +192,8 @@ procs = [
   PythonProcess("sensord", "openpilot.system.sensord.sensord", sensord_run, enabled=not PC),
   PythonProcess("sentryd", "openpilot.sunnypilot.sentry.runtime", sentry_enabled, enabled=not PC, restart_if_crash=True),
   PythonProcess("sentry_uploader", "openpilot.sunnypilot.sentry.upload", sentry_enabled, enabled=not PC, restart_if_crash=True),
-  # the sunnylink settings restore and the onboarding close the UI via gui_app.request_close()
-  # and rely on the manager to bring it back, see commaai/openpilot#38566
+  # the onboarding closes the UI via gui_app.request_close() and relies on the manager to bring it back, see
+  # commaai/openpilot#38566; the sunnylink settings restore restarts the UI in place (gui_app.request_restart())
   PythonProcess("ui", "openpilot.selfdrive.ui.ui", always_run, restart_if_crash=True),
   PythonProcess("soundd", "openpilot.selfdrive.ui.soundd", driverview),
   PythonProcess("locationd", "openpilot.selfdrive.locationd.locationd", only_onroad),

@@ -269,11 +269,23 @@ class TestRestoreGateway(unittest.TestCase):
     self.assertEqual([], self.restore("10.0.5.1", saved="10.0.5.1")[0])
     self.assertEqual([], self.restore(None)[0])  # no hotspot yet: the device UI makes it
 
+  def test_no_hotspot_yet_keeps_a_saved_gateway(self):
+    calls, saved = self.restore(None, saved="10.0.5.1")
+    self.assertEqual(["10.0.5.1"], calls)  # written into a keyfile, so the hotspot the device UI makes starts there
+    self.assertEqual("10.0.5.1", saved)
+
+  def test_no_hotspot_yet_unusable_saved_value_is_only_logged(self):
+    calls, saved = self.restore(None, saved="192.168.1.1", fail=("192.168.1.1",))
+    self.assertEqual(["192.168.1.1"], calls)  # the device UI falls back to the default
+    self.assertEqual("192.168.1.1", saved)
+
   def test_unusable_saved_value_falls_back_to_the_default(self):
     calls, saved = self.restore("192.168.43.1", saved="192.168.1.1", fail=("192.168.1.1",))
     self.assertEqual(["192.168.1.1", "100.100.0.1"], calls)
     self.assertEqual("192.168.1.1", saved)  # still remembered for when it fits again
-    self.assertEqual(["192.168.1.1"], self.restore("100.100.0.1", saved="192.168.1.1")[0])  # the default is still in use
+    calls, saved = self.restore("100.100.0.1", saved="192.168.1.1", fail=("192.168.1.1",))
+    self.assertEqual(["192.168.1.1"], calls)  # the saved one fails, the default is already in use
+    self.assertEqual("192.168.1.1", saved)
 
 
 class TestDeviceUiAddress(unittest.TestCase):
