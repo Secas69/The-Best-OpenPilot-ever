@@ -28,24 +28,25 @@ upstream repository's own unit tests job fails the same way on its commit.
 
 ## Steps
 
-- [ ] Write and commit this plan.
-- [ ] Patch `test_hotspot.py` as described.
-- [ ] Reproduce the poisoning before/after with a small script (cloudlog call, run TestRestartInPlace,
-  cloudlog call) and run the affected test files with `tools/test_runner.py`.
-- [ ] Independent review by `deepseek-v4.1-flash` and `glm-5.3-flash`; fix findings and re-review
-  until both approve.
-- [ ] Commit, push `dev`, confirm the `unit tests` job passes.
+- [x] Write and commit this plan (`c5d3a30778`).
+- [x] Patch `test_hotspot.py` as described (`ec30ad3815`).
+- [x] Reproduce the poisoning before/after with a small script (cloudlog call, run TestRestartInPlace,
+  cloudlog call): failed with AssertionError before, prints OK after; targeted test files pass
+  (105 tests: test_hotspot, test_navigation, test_mapd_location, test_runtime).
+- [x] Independent review by `deepseek-v4.1-flash` and `glm-5.3-flash`: both APPROVED on the diff
+  before commit.
+- [x] Commit, push `dev` (`ec30ad3815`), `unit tests` job of run 51476818103 passed.
 
 ## Verification
 
-- [ ] Cloudlog still works after TestRestartInPlace in the same process; `logging.shutdown` asserted
+- [x] Cloudlog still works after TestRestartInPlace in the same process; `logging.shutdown` asserted
   patched.
-- [ ] ruff, py_compile, targeted tests (test_hotspot, test_navigation, dashcam test_runtime, mapd
+- [x] ruff, py_compile, targeted tests (test_hotspot, test_navigation, dashcam test_runtime, mapd
   location) pass.
-- [ ] Privacy scan and plan-match check.
-- [ ] Review verdict recorded; CI `unit tests` green on the pushed commit.
+- [x] Privacy scan and plan-match check.
+- [x] Review verdict recorded; CI `unit tests` green on the pushed commit (run 51476818103: static
+  analysis, unit tests and opendbc tests all success).
 
 ## Status
 
-- [ ] in progress
-- [ ] done
+- [x] done
