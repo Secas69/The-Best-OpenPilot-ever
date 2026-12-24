@@ -257,5 +257,4 @@ Sections and rows (generic sources first, model-specific sources marked):
 
 ## Status
 
-- [x] in progress (implementation done, waiting for review and device verification)
 - [x] done
