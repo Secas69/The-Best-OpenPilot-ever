@@ -489,6 +489,10 @@ struct CarStateSP @0xb86e6369214c01c8 {
 
   body @7 :Body;
 
+  # the car's own blind spot warning levels from AutopilotStatus (Tesla HW1), 0 none, 1/2 warning, 3 SNA, 255 no fresh data
+  dasBlindSpotRearLeft @8 :UInt8 = 255;
+  dasBlindSpotRearRight @9 :UInt8 = 255;
+
   # body, drivetrain and climate readouts, for display only (Tesla HW1 so far). NaN or empty when the car doesn't send them.
   struct Body {
     valid @0 :Bool;

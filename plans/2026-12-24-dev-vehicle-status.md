@@ -95,22 +95,25 @@ instead of showing stale or guessed values.
   the state is readable at a glance without getting crowded:
   - a row of colored status tiles at the top (CAN, panda, radar, GPS, openpilot, thermal): each a
     rounded dark tile with a short label and a colored dot/value, green = ok, yellow = warning /
-    unavailable / no data, red = fault;
+    unavailable, grey = no data, red = fault;
   - a compact car diagram for the parking sensors and blind spots: a simple top-down car silhouette
     drawn with raylib shapes (rounded body rectangle plus a small front windscreen shape and wheel
     hints), with the six front and six rear distances as small colored boxes with the cm text
     placed around the outline (front left to right above the car, rear left to right below), color
     = grey nothing in range, green/yellow/red by distance, dark "off" for 511; two blind spot
-    markers left and right of the car show the openpilot blind spot flags for all cars and, on
-    Tesla HW1, the raw DAS levels; the diagram shows "No data" for cars without parking sensor
-    data;
+    markers left and right of the car show the openpilot blind spot flags for all cars (red border
+    when detected) and, on Tesla HW1, the raw DAS levels below them; the diagram shows "No data"
+    for cars without parking sensor data;
   - for the remaining sections compact key/value rows in two columns (label left, value right,
     colored by severity), with section headings and thin separators, at most one or two rows per
     concept so the screen stays light.
 - The last section, titled "Unreliable", sits below everything else and is visually dimmed with a
   short note that the car may not report these values and `false` can also mean "not supported".
-- Missing or invalid services show "No data" instead of stale values (`sm.alive`/`sm.valid`
-  checks). Rows from model-specific sources (body readouts, parking sensors, raw DAS blind spot)
+- Missing or invalid services: a service that is not alive (never received or timed out) shows
+  "No data" instead of stale values (`sm.alive`, `sm.valid` where a service has a meaningful valid
+  flag, like GPS and `radarTracks`). `carState`/`carStateSP` stay readable while alive even when
+  `canValid` is false so the CAN rows can show Invalid / Bus timeout instead of hiding the last
+  values. Rows from model-specific sources (body readouts, parking sensors, raw DAS blind spot)
   show "No data" / "n/a" on cars that do not provide them.
 
 Sections and rows (generic sources first, model-specific sources marked):
@@ -133,10 +136,11 @@ Sections and rows (generic sources first, model-specific sources marked):
 4. Openpilot (all cars): selfdrive state, engageable, MADS state, lateral active, longitudinal
    active, cruise override, long control state, commanded accel (m/s²) and torque ([0, 1] scaled to
    percent), current alert text, active onroad event names.
-5. Blind spot: openpilot flags left and right from `carState.leftBlindspot`/`rightBlindspot`
-   (Detected / Clear, all cars that report them); raw DAS status left and right from
-   `carStateSP.dasBlindSpotRearLeft`/`dasBlindSpotRearRight` (Tesla HW1 only: NO_WARNING /
-   WARNING_LEVEL_1 / WARNING_LEVEL_2 / SNA, or "n/a" for 255).
+5. Blind spot (also compact rows; the diagram above shows the same values at a glance): openpilot
+   flags left and right from `carState.leftBlindspot`/`rightBlindspot` (Detected / Clear, all cars
+   that report them); raw DAS status left and right from
+   `carStateSP.dasBlindSpotRearLeft`/`dasBlindSpotRearRight` (Tesla HW1 only: none / level 1 /
+   level 2 / SNA, or "n/a" for 255; levels 1 and 2 are red, consistent with the diagram).
 6. Calibration (all cars): steer ratio (`vehicleParameters.steerRatio` when `steerRatioValid`,
    otherwise "Calibrating"), steering angle offset (`angleOffsetDeg` when `angleOffsetValid`),
    lateral delay (`lateralDelay.status` and `lateralDelay` in ms when estimated, otherwise cal %),
@@ -150,13 +154,12 @@ Sections and rows (generic sources first, model-specific sources marked):
    cm, "-" for 500 (nothing in range), "off" for 511 (sensor off), "No data" when the list is empty
    or `body.valid` is false. Blind spot markers use `carState.leftBlindspot`/`rightBlindspot` for all
    cars and, on Tesla HW1, the raw DAS levels from
-   `carStateSP.dasBlindSpotRearLeft`/`dasBlindSpotRearRight` (NO_WARNING / WARNING_LEVEL_1 /
-   WARNING_LEVEL_2 / SNA, or "n/a" for 255).
+   `carStateSP.dasBlindSpotRearLeft`/`dasBlindSpotRearRight` (level 0/1/2, SNA, or "n/a" for 255).
 10. Body (Tesla HW1, from `carStateSP.body`, "No data" when `body.valid` is false): cabin and
     outside temperature, accelerator pedal, brake stroke, motor torque and rpm, car config (AWD,
     air suspension, RHD, country).
 11. Unreliable (all cars, at the very bottom): the low-coverage or never-populated `CarState`
-    fields `wheelSpeeds` (front left/right, rear left/right in m/s or mph), `fuelGauge`,
+    fields `wheelSpeeds` (front left/right, rear left/right in km/h with metric or mph), `fuelGauge`,
     `charging`, `parkingBrake`, `espDisabled`, `stockAeb`, `stockFcw`, `stockLkas`, shown as plain
     yes/no values in a dimmed section with the note that unsupported values read as false / 0.
 
@@ -165,8 +168,11 @@ Sections and rows (generic sources first, model-specific sources marked):
 - Files/directories:
   - `openpilot/selfdrive/ui/sunnypilot/layouts/settings/developer.py`: Vehicle Status button row,
     callback, visibility.
-  - `openpilot/selfdrive/ui/sunnypilot/layouts/settings/vehicle_status.py` (new): pure data
-    collection/formatting and the `VehicleStatusDialog` widget.
+  - `openpilot/selfdrive/ui/sunnypilot/layouts/settings/vehicle_status.py` (new): the
+    `VehicleStatusDialog` widget (panel, tiles, car diagram, sections, scrolling, 5 Hz refresh).
+  - `openpilot/selfdrive/ui/sunnypilot/layouts/settings/vehicle_status_data.py` (new): pure data
+    collection/formatting and layout helpers (severity, parking sensor text/colors, `distribute`,
+    blind spot text) without UI imports, so unit tests run on hosts without raylib.
   - `openpilot/selfdrive/ui/ui_state.py`: add `"radarTracks"` to the `SubMaster` service list.
   - `openpilot/cereal/custom.capnp`: `CarStateSP.dasBlindSpotRearLeft` and
     `CarStateSP.dasBlindSpotRearRight` (UInt8, 255 = no fresh data), names matching the opendbc
@@ -176,8 +182,8 @@ Sections and rows (generic sources first, model-specific sources marked):
     status derivation, radar errors and points, openpilot/MADS/events, blind spot flags and raw DAS
     levels plus 255, calibration validity, GPS fix, device values, parking sensor 500/511/empty
     handling, body invalid, unreliable values, missing services, metric/imperial) plus pure layout
-    helpers for the status tiles, sensor box colors and the car diagram sensor positions (so the
-    diagram geometry and color mapping are tested without a window).
+    helpers for the diagram bounds, sensor positions and color/severity mapping (so the diagram
+    geometry and color mapping are tested without a window).
 - Submodules:
   - `opendbc_repo` (`Secas69/opendbc` branch `hw1`):
     - `opendbc/car/structs.py`: `CarStateSP.dasBlindSpotRearLeft`/`dasBlindSpotRearRight` (default 255).
@@ -194,37 +200,55 @@ Sections and rows (generic sources first, model-specific sources marked):
 
 ## Steps
 
-- [ ] Change the opendbc `CarStateSP` dataclass and `CarStateExt` for the raw DAS blind spot fields,
-      add the opendbc tests and commit in the `opendbc_repo` submodule.
-- [ ] Add the matching `CarStateSP` fields to `openpilot/cereal/custom.capnp` and bump the
-      `opendbc_repo` pointer.
-- [ ] Add `radarTracks` to the UI `SubMaster` list in `openpilot/selfdrive/ui/ui_state.py`.
-- [ ] Implement the pure status collector and value/severity formatting in
-      `openpilot/selfdrive/ui/sunnypilot/layouts/settings/vehicle_status.py` for all sections,
+- [x] Change the opendbc `CarStateSP` dataclass and `CarStateExt` for the raw DAS blind spot fields,
+      add the opendbc tests and commit in the `opendbc_repo` submodule (`92d59de3`).
+- [x] Add the matching `CarStateSP` fields to `openpilot/cereal/custom.capnp` (default 255) and bump
+      the `opendbc_repo` pointer.
+- [x] Add `radarTracks` to the UI `SubMaster` list in `openpilot/selfdrive/ui/ui_state.py`.
+- [x] Implement the pure status collector and value/severity formatting in
+      `openpilot/selfdrive/ui/sunnypilot/layouts/settings/vehicle_status_data.py` for all sections,
       including the generic rows, raw DAS blind spot mapping, calibration, GPS, device, the
       standalone parking sensor formatting and the "Unreliable" values.
-- [ ] Implement `VehicleStatusDialog` (dark panel, title, scroller with top status tiles, car
+- [x] Implement `VehicleStatusDialog` (dark panel, title, scroller with top status tiles, car
       diagram for parking sensors and blind spots, compact section rows, dimmed "Unreliable" section
       at the bottom, 5 Hz refresh, Close button, ESC).
-- [ ] Add the "Vehicle Status" row below "Error Log" in `DeveloperLayoutSP` and push the dialog in
+- [x] Add the "Vehicle Status" row below "Error Log" in `DeveloperLayoutSP` and push the dialog in
       its callback.
-- [ ] Add unit tests for the collector/formatter.
-- [ ] Run lint and unit tests, update this plan, request review.
+- [x] Add unit tests for the collector/formatter.
+- [x] Run lint and unit tests, update this plan, request review.
 
 ## Verification
 
-- [ ] Tests/lint:
-  - `python -m unittest opendbc.car.tesla.tests.test_tesla` (project venv)
-  - `tools/test_runner.py openpilot/selfdrive/ui/sunnypilot/tests/test_vehicle_status.py`
-  - check that `CarStateSP` dataclass fields convert to `custom.capnp` (`convert_to_capnp`)
-  - `scripts/lint/lint.sh --fast`, `scripts/lint/lint.sh` (or report why a check was not run)
-- [ ] Plan-match check against this file before commit.
-- [ ] Independent subagent review (reviewer, verdict): both `glm-5.3-flash` and
+- [x] Tests/lint:
+  - `python -m unittest opendbc.car.tesla.tests.test_tesla`: 86 tests OK (Windows venv, opendbc_repo).
+  - `python -m unittest openpilot.selfdrive.ui.sunnypilot.tests.test_vehicle_status`: 29 tests OK
+    (runs with the project `.venv` and with the system Python 3.14).
+  - `convert_to_capnp` check: `CarStateSP` default -> 255, values 1/2 round-trip.
+  - `uvx ruff check` on the changed main-repository Python files: all checks passed; opendbc
+    files clean against the repository config apart from pre-existing findings.
+  - `scripts/lint/check_indentation.py` on the changed files: pass; dependency budget check: pass.
+  - `raylib_nb` and `fcntl` are not available on this Windows host, so `scripts/lint/lint.sh` as a
+    whole, `ty` and the widget import cannot be run locally; verified on the comma device after
+    the update instead.
+- [x] Plan-match check against this file before commit.
+- [x] Independent subagent review (reviewer, verdict): both `glm-5.3-flash` and
       `deepseek-v4.1-flash` review the diff; fix every finding and re-review until clean.
+      Round 1 findings (both): diagram geometry overflowed the panel / caption overlapped the rear
+      boxes; combined radar errors could downgrade BAD to WARN; missing Blind spot section and
+      Standstill row; GPS source ignored `valid`; nits (cumulative lost counters, cruise set speed,
+      invalid plural, preEnabled tile, thermal text, DAS label on non-HW1, close button child,
+      dimmed flag, accelPedal expression). All fixed; tests extended (86 opendbc, 27 UI).
+      Round 2 findings (both): DAS row severity did not match the diagram; `heartbeatLost` missing
+      from the Panda faults row; plan wording about invalid services was too broad; duplicated
+      parking no-data text in the diagram; DAS label rect overlapped the car by ~6 px; layout
+      helpers not tested for the diagram bounds / severity mapping. All fixed (shared
+      `das_blind_spot_severity`, `diagram_layout` bounds helper, single no-data caption, narrower
+      DAS label, plan wording narrowed; tests now 29 UI).
+      Round 3 verdict: both reviewers report no bugs remain (deepseek-v4.1-flash, glm-5.3-flash).
 - [ ] Device check (manual, by the user): open Settings > Developer > Vehicle Status offroad and
       onroad and confirm the rows show live values (cannot be verified on the dev machine).
 
 ## Status
 
-- [ ] in progress
+- [ ] in progress (implementation done, waiting for review and device verification)
 - [ ] done

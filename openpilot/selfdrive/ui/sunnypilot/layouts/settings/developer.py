@@ -10,6 +10,7 @@ from pathlib import Path
 
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.layouts.settings.developer import DeveloperLayout
+from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle_status import VehicleStatusDialog
 from openpilot.common.hardware import PC
 from openpilot.common.hardware.hw import Paths
 from openpilot.system.ui.lib.application import gui_app
@@ -57,6 +58,9 @@ class DeveloperLayoutSP(DeveloperLayout):
       param="DisableUpdateGate", callback=self._on_disable_update_gate_toggled)
 
     self.error_log_btn = button_item(tr("Error Log"), tr("VIEW"), tr("View the error log for sunnypilot crashes."), callback=self._on_error_log_clicked)
+    self.vehicle_status_btn = button_item(tr("Vehicle Status"), tr("VIEW"),
+                                          tr("Live status of CAN buses, radar, openpilot, sensors and device."),
+                                          callback=self._on_vehicle_status_clicked)
 
     self.enable_pitstop_toggle = toggle_item_sp(tr("PitStop Service"),
                                                 tr("PitStop is a local web UI for managing openpilot settings, " +
@@ -65,7 +69,7 @@ class DeveloperLayoutSP(DeveloperLayout):
                                                 param="PitStopEnabled")
 
     self.items: list = [self.show_advanced_controls, self.enable_github_runner_toggle, self.enable_copyparty_toggle, self.enable_pitstop_toggle,
-                         self.prebuilt_toggle, self.disable_update_gate_toggle, self.error_log_btn,]
+                         self.prebuilt_toggle, self.disable_update_gate_toggle, self.error_log_btn, self.vehicle_status_btn,]
 
   @staticmethod
   def _on_prebuilt_toggled(state):
@@ -104,6 +108,9 @@ class DeveloperLayoutSP(DeveloperLayout):
     dialog = HtmlModalSP(text=text, callback=lambda result: self._on_error_log_closed(result, os.path.exists(self.error_log_path)))
     gui_app.push_widget(dialog)
 
+  def _on_vehicle_status_clicked(self):
+    gui_app.push_widget(VehicleStatusDialog())
+
   def _update_state(self):
     disable_updates = ui_state.params.get_bool("DisableUpdates")
     show_advanced = ui_state.params.get_bool("ShowAdvancedControls")
@@ -131,3 +138,4 @@ class DeveloperLayoutSP(DeveloperLayout):
       self.disable_update_gate_toggle.action_item.set_state(gate_disabled)
 
     self.error_log_btn.set_visible(not self._is_release_branch)
+    self.vehicle_status_btn.set_visible(not self._is_release_branch)
