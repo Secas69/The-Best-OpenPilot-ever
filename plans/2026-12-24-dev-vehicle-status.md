@@ -6,14 +6,12 @@ Branches: dev
 ## Goal
 
 The Developer settings panel (`DeveloperLayoutSP`) gets a new row "Vehicle Status" directly below
-"Error Log". Tapping it opens a live, scrollable status screen that shows what the car is doing
-right now: whether the car and its CAN buses are healthy, whether a radar is present and producing
-tracks, whether the blind spot monitors see something, standalone parking sensor distances, body
-readings, panda safety state and the openpilot engagement state. The blind spot section shows both
-the openpilot `carState` blind spot flags and the car's raw DAS blind spot status
-(`DAS_blindSpotRearLeft`/`DAS_blindSpotRearRight` from `AutopilotStatus`). The screen refreshes
-while it is open and shows when a data source is missing instead of showing stale or guessed
-values.
+"Error Log". Tapping it opens a live, scrollable status screen with sensible values for all cars:
+vehicle profile and state, CAN bus and panda health, radar, openpilot state, blind spot, learned
+calibration, GPS and device status. Tesla HW1 extras (standalone parking sensors, body readouts,
+raw DAS blind spot status) are shown in their own rows/sections and marked so, and read "No data"
+on other cars. The screen refreshes while it is open and shows when a data source is missing
+instead of showing stale or guessed values.
 
 ## Background
 
@@ -21,24 +19,54 @@ values.
   (`DeveloperLayoutSP`). Its "Error Log" row is a `button_item` that pushes `HtmlModalSP` through
   `gui_app.push_widget`; rows live in `self._scroller` and visibility is updated in
   `_update_state()` (`error_log_btn` is hidden on release branches).
-- The UI process already subscribes to most needed cereal services in `ui_state.sm` (`carState`,
-  `carStateSP`, `radarState`, `pandaStates`, `selfdriveState`, `selfdriveStateSP`, `carControl`,
-  `carControlSP`, `onroadEvents`, `deviceState`, `carParams`, ...). `radarTracks` is not subscribed
-  yet; it carries the current radar point list (and is published at 4 Hz with empty data when the
-  car has no radar parser).
-- `carState` carries `canValid`/`canTimeout`/`canErrorCounter`,
-  `leftBlindspot`/`rightBlindspot`, gear, cruise state, steering, doors and seatbelt. `carStateSP.body`
-  carries the Tesla HW1 body and parking sensor readouts. `radarState.radarErrors` tells radar CAN
-  error, radar fault, wrong config and temporary unavailability; `radarTracks.points` gives the
-  radar object list. `pandaStates[0]` carries the per-bus `canState0/1/2` (bus off, error
-  warning/passive, error counters), safety model, controls allowed, harness, ignition, voltage,
-  current and faults. `deviceState` has thermal status, max temperature and free space.
+- The UI process already subscribes to the needed cereal services in `ui_state.sm`: `carState`,
+  `carStateSP`, `carParams`, `carParamsSP`, `carControl`, `controlsState`, `selfdriveState`,
+  `selfdriveStateSP`, `onroadEvents`, `radarState`, `pandaStates`, `deviceState`,
+  `vehicleParameters`, `lateralTorqueParameters`, `lateralDelay`, `gpsLocationExternal`,
+  `gpsLocation`, `modelV2`, ... Only `radarTracks` is missing; it carries the current radar point
+  list (published at 4 Hz with empty data when the car has no radar parser).
+- Generic `CarState` values populated by all/most brands: `canValid`/`canTimeout`/`canErrorCounter`,
+  `vEgo`/`vEgoRaw`/`aEgo`, `steeringAngleDeg`, `steeringTorque`, `steeringRateDeg` (12/15 brands),
+  `steeringPressed`, `steerFaultTemporary`, `steerFaultPermanent` (9/15), `gearShifter`,
+  `cruiseState` (`enabled`/`available`/`speed`/`standstill`/`nonAdaptive`), `accFaulted` (12/15),
+  `gasPressed`, `brakePressed`, `standstill`, `doorOpen`, `seatbeltUnlatched`, `leftBlinker`/
+  `rightBlinker`, `leftBlindspot`/`rightBlindspot` (12/15). `wheelSpeeds`, `fuelGauge` and `charging`
+  are not populated by any real brand; `parkingBrake` (7/15), `espDisabled` (8/15), `stockAeb` (9/15)
+  and `stockLkas` (1/15) have too little coverage and cannot be told apart from an unsupported
+  default `false`, so they are not shown as rows.
+- Static `CarParams` info for all cars: `brand`, `carFingerprint`, `fuzzyFingerprint`, `pcmCruise`,
+  `openpilotLongitudinalControl`, `alphaLongitudinalAvailable`, `steerControlType`, `radarUnavailable`,
+  `passive`, `dashcamOnly`, `notCar`. `CarParamsSP.neuralNetworkLateralControl.model.name` names the
+  sunnypilot NN lateral model (`MOCK`/empty when none).
+- `carControl` has `enabled`, `latActive`, `longActive`, `cruiseControl.override` and `actuators`
+  (`torque` [0,1], `accel` m/s², `longControlState` off/pid/stopping/starting, `gas`, `brake`).
+  `selfdriveState` has `state`, `enabled`, `active`, `engageable`, `alertText1`/`alertText2`, alert
+  type/status; `selfdriveStateSP.mads` has `state`/`enabled`/`active`/`available`. `onroadEvents` is
+  the active event list.
+- `radarState.radarErrors` tells radar CAN error, radar fault, wrong config and temporary
+  unavailability; `radarTracks.points` gives the radar object list; `leadOne` carries `present`,
+  `radar` (radar vs vision) and `dRel`/`vRel`.
+- `pandaStates[0]` carries the per-bus `canState0/1/2` (`busOff`, `busOffCnt`, `errorWarning`,
+  `errorPassive`, `receiveErrorCnt`, `transmitErrorCnt`, `totalTxLostCnt`, `totalRxLostCnt`),
+  `safetyModel`, `safetyParam`, `controlsAllowed`, `harnessStatus`, `ignitionLine`/`ignitionCan`,
+  `voltage` (mV), `current` (mA), `faults`/`faultStatus`, `safetyRxInvalid`, `safetyTxBlocked` and
+  `safetyRxChecksInvalid` for all cars.
+- Learned calibration messages already subscribed: `vehicleParameters` (LiveParameters, per-field
+  valid flags: `steerRatio`, `angleOffsetDeg`, `stiffnessFactor`, `roll`), `lateralTorqueParameters`
+  (`valid`, `latAccelFactorFiltered`, `frictionCoefficientFiltered`, `calPerc`) and `lateralDelay`
+  (`status` unestimated/estimated/invalid, `lateralDelay`, `calPerc`).
+- GPS: `gpsLocationExternal` and `gpsLocation` (`hasFix`, `satelliteCount`, `horizontalAccuracy`,
+  `bearingDeg`, `altitude`, `speed`); prefer external when valid.
+- `deviceState` has `thermalStatus`, `maxTempC`, `freeSpacePercent`, `memoryUsagePercent`,
+  `cpuUsagePercent` (per core list), `gpuUsagePercent`, `powerDrawW`, `networkType`/`networkStrength`.
 - On Tesla HW1 the blind spot flags in `carState` are derived from the parking sensors on Model S
   HW1 only (`opendbc/sunnypilot/car/tesla/carstate_ext.py`, `BSM_CARS`); Model X HW1 stays false. That
   detection stays unchanged. The parking sensor messages (`PARK_sdiFront`/`PARK_sdiRear`, cm,
   500 = nothing in range, 511 = sensor off) are already parsed on the chassis bus for both HW1 cars
   through `BodyInfo.get_messages()` (no alive check), and `carStateSP.body.parkSensorsFront`/`parkSensorsRear`
-  hold the six front and six rear distances left to right while the frames are fresh.
+  hold the six front and six rear distances left to right while the frames are fresh. The body
+  readouts (`carStateSP.body`: temperatures, accelerator pedal, brake stroke, motor torque/rpm,
+  config) are filled for both HW1 cars and empty on other cars.
 - Raw DAS blind spot status: `AutopilotStatus` (0x399) is already parsed on the Autopilot party bus
   for both HW1 cars without an alive check (`CarStateExt.get_ap_party_messages`) and contains
   `DAS_blindSpotRearLeft` and `DAS_blindSpotRearRight` (2 bit: 0 NO_WARNING, 1 WARNING_LEVEL_1,
@@ -52,8 +80,8 @@ values.
 ## Behavior
 
 - New Developer row: title "Vehicle Status", button "VIEW", description "Live status of CAN buses,
-  radar, blind spots, parking sensors, sensors and panda."; placed directly after the Error Log row
-  and hidden like the Error Log row on release branches (`not self._is_release_branch`).
+  radar, openpilot, sensors and device."; placed directly after the Error Log row and hidden like
+  the Error Log row on release branches (`not self._is_release_branch`).
 - The callback pushes a new `VehicleStatusDialog` (Widget) on the GUI stack, like the Error Log
   dialog.
 - The dialog is a dark modal panel (same style as `ConfirmDialog`, rich layout): title, scrollable
@@ -65,34 +93,48 @@ values.
 - Rows are grouped by section. Each row shows a label on the left and a value on the right, colored
   by severity: green = healthy / expected, yellow = warning / unavailable / no data, red = fault,
   neutral = plain information.
+- Missing or invalid services show "No data" instead of stale values (`sm.alive`/`sm.valid`
+  checks). Rows from model-specific sources (body readouts, parking sensors, raw DAS blind spot)
+  show "No data" / "n/a" on cars that do not provide them.
 
-Sections and rows:
+Sections and rows (generic sources first, model-specific sources marked):
 
-1. Vehicle: model (`CP.carFingerprint`), openpilot longitudinal, gear, speed, cruise state
-   (enabled/available/set speed, ACC fault), steering angle and steering pressed, doors, seatbelt.
-2. CAN: car CAN valid/timeout/error counter; per panda bus 0/1/2 from `pandaStates[0].canState0/1/2`
-   (OK / "Error warning" / "Error passive" / "Bus off" with bus-off count and rx/tx error counters,
-   lost tx/rx counters); panda safety model, controls allowed, harness, ignition, panda voltage and
-   current, panda faults, safety RX invalid / TX blocked counters.
-3. Radar: radar configured (not `CP.radarUnavailable`), radar link (`radarTracks` alive/valid and
-   point count), radar errors from `radarState.radarErrors` (none / CAN error / radar fault /
-   wrong config / temporarily unavailable), lead vehicle (`leadOne` present, radar vs vision, dRel).
-4. Blind spot: openpilot flags left and right from `carState.leftBlindspot`/`rightBlindspot`
-   (Detected / Clear) and raw DAS status left and right from
-   `carStateSP.dasBlindSpotRearLeft`/`dasBlindSpotRearRight` (NO_WARNING / WARNING_LEVEL_1 /
-   WARNING_LEVEL_2 / SNA, or "No data" for 255).
-5. Parking sensors (standalone, from `carStateSP.body`): front six distances left to right and rear
+1. Vehicle (all cars): brand and platform (`CP.brand`, `CP.carFingerprint`, plus "fuzzy" when
+   `fuzzyFingerprint`), openpilot mode (normal / passive / dashcam only / not a car), longitudinal
+   (openpilot / stock, with alpha availability), steering control type (`steerControlType`),
+   NN lateral model name (`carParamsSP`, "MOCK"/empty = none), gear, speed, cruise state
+   (enabled/available/set speed/non-adaptive, ACC fault), steering angle and steering pressed,
+   steering faults (temporary/permanent), pedals (gas/brake), standstill, doors, seatbelt, blinkers.
+2. CAN and panda (all cars): car CAN valid/timeout and no-frame cycles
+   (`carState.canErrorCounter`); per panda bus 0/1/2 from `pandaStates[0].canState0/1/2`
+   (OK / "Error warning" / "Error passive" / "Bus off" with bus-off count, rx/tx error counters and
+   lost tx/rx counters); panda safety model, safety param, controls allowed, harness, ignition,
+   panda voltage and current, panda faults, safety RX invalid / TX blocked / RX checks invalid.
+3. Radar (all cars): radar configured (not `CP.radarUnavailable`), radar data (`radarTracks`
+   alive/valid and point count), radar errors from `radarState.radarErrors` (none / CAN error /
+   radar fault / wrong config / temporarily unavailable), lead vehicle (`leadOne` present, radar vs
+   vision, dRel, vRel).
+4. Openpilot (all cars): selfdrive state, engageable, MADS state, lateral active, longitudinal
+   active, cruise override, long control state, commanded accel (m/s²) and torque ([0, 1] scaled to
+   percent), current alert text, active onroad event names.
+5. Blind spot: openpilot flags left and right from `carState.leftBlindspot`/`rightBlindspot`
+   (Detected / Clear, all cars that report them); raw DAS status left and right from
+   `carStateSP.dasBlindSpotRearLeft`/`dasBlindSpotRearRight` (Tesla HW1 only: NO_WARNING /
+   WARNING_LEVEL_1 / WARNING_LEVEL_2 / SNA, or "n/a" for 255).
+6. Calibration (all cars): steer ratio (`vehicleParameters.steerRatio` when `steerRatioValid`,
+   otherwise "Calibrating"), steering angle offset (`angleOffsetDeg` when `angleOffsetValid`),
+   lateral delay (`lateralDelay.status` and `lateralDelay` in ms when estimated, otherwise cal %),
+   torque calibration (`lateralTorqueParameters.valid`, otherwise `calPerc`).
+7. GPS (all cars with a GPS source): fix status ("3D fix, N sats" from `hasFix`/`satelliteCount`,
+   otherwise "No fix"), horizontal accuracy in m. No coordinates are shown.
+8. Device (all cars): thermal status, max temperature, free space, memory usage, CPU usage (highest
+   core from `cpuUsagePercent`), power draw.
+9. Parking sensors (Tesla HW1, from `carStateSP.body`): front six distances left to right and rear
    six distances left to right; cm, "-" for 500 (nothing in range), "off" for 511 (sensor off),
-   "No data" when the list is empty (not received or stale).
-6. Body (`carStateSP.body`, "No data" when `body.valid` is false): cabin and outside temperature,
-   accelerator pedal, brake stroke, motor torque and rpm, car config (AWD, air suspension, RHD,
-   country).
-7. Openpilot: selfdrive state, MADS state, lateral active, longitudinal active, current alert text,
-   active onroad event names.
-8. Device: thermal status, max temperature, free space.
-
-Missing or invalid services show "No data" instead of stale values (`sm.alive`/`sm.valid` checks);
-when `CP` is not loaded yet, car rows show "unknown".
+   "No data" when the list is empty or `body.valid` is false.
+10. Body (Tesla HW1, from `carStateSP.body`, "No data" when `body.valid` is false): cabin and
+    outside temperature, accelerator pedal, brake stroke, motor torque and rpm, car config (AWD,
+    air suspension, RHD, country).
 
 ## Scope
 
@@ -106,9 +148,10 @@ when `CP` is not loaded yet, car rows show "unknown".
     `CarStateSP.dasBlindSpotRearRight` (UInt8, 255 = no fresh data), names matching the opendbc
     dataclass fields.
   - `openpilot/selfdrive/ui/sunnypilot/tests/test_vehicle_status.py` (new): collector/formatter
-    tests with fake messages (radar errors, radar unavailable, blind spot flags, raw DAS blind spot
-    levels and 255, bus off / passive / warning, missing services, metric/imperial, parking sensor
-    500/511/empty handling, body invalid).
+    tests with fake messages for all sections (vehicle profile and state, CAN/panda states and bus
+    status derivation, radar errors and points, openpilot/MADS/events, blind spot flags and raw DAS
+    levels plus 255, calibration validity, GPS fix, device values, parking sensor 500/511/empty
+    handling, body invalid, missing services, metric/imperial).
 - Submodules:
   - `opendbc_repo` (`Secas69/opendbc` branch `hw1`):
     - `opendbc/car/structs.py`: `CarStateSP.dasBlindSpotRearLeft`/`dasBlindSpotRearRight` (default 255).
@@ -120,8 +163,9 @@ when `CP` is not loaded yet, car rows show "unknown".
       same task.
 - Out of scope: changing blind spot detection (`BSM_CARS` stays Model S HW1), parsing
   `PARK_sdiBlindSpotLeft`/`PARK_sdiBlindSpotRight` from `PARK_status2`, extra Bosch radar
-  diagnostics, an onroad HUD overlay, PitStop pages, new params or manual translations, the mici
-  developer layout.
+  diagnostics, low-coverage or never-populated `CarState` fields (`wheelSpeeds`, `fuelGauge`,
+  `charging`, `parkingBrake`, `espDisabled`, `stockAeb`/`stockFcw`/`stockLkas`), an onroad HUD
+  overlay, PitStop pages, new params or manual translations, the mici developer layout.
 
 ## Steps
 
@@ -131,8 +175,9 @@ when `CP` is not loaded yet, car rows show "unknown".
       `opendbc_repo` pointer.
 - [ ] Add `radarTracks` to the UI `SubMaster` list in `openpilot/selfdrive/ui/ui_state.py`.
 - [ ] Implement the pure status collector and value/severity formatting in
-      `openpilot/selfdrive/ui/sunnypilot/layouts/settings/vehicle_status.py` (including the raw DAS
-      blind spot mapping and the standalone parking sensor formatting).
+      `openpilot/selfdrive/ui/sunnypilot/layouts/settings/vehicle_status.py` for all sections,
+      including the generic rows, raw DAS blind spot mapping, calibration, GPS, device and the
+      standalone parking sensor formatting.
 - [ ] Implement `VehicleStatusDialog` (dark panel, title, scroller with section headers and status
       rows, 5 Hz refresh, Close button, ESC).
 - [ ] Add the "Vehicle Status" row below "Error Log" in `DeveloperLayoutSP` and push the dialog in
