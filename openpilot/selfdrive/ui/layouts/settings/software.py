@@ -10,6 +10,7 @@ from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog
 from openpilot.system.ui.widgets.list_view import button_item, text_item, ListItem
 from openpilot.system.ui.widgets.option_dialog import MultiOptionDialog
 from openpilot.system.ui.widgets.scroller_tici import Scroller
+from openpilot.system.updated.progress import format_download_speed
 
 if gui_app.sunnypilot_ui():
   from openpilot.system.ui.sunnypilot.widgets.list_view import button_item_sp as button_item
@@ -23,6 +24,14 @@ STATE_TO_DISPLAY_TEXT = {
   "downloading...": tr("downloading..."),
   "finalizing update...": tr("finalizing update..."),
 }
+
+
+def download_state_text(percent: int | None, bytes_per_second: float | None) -> str:
+  if percent is None or percent < 0:
+    return STATE_TO_DISPLAY_TEXT["downloading..."]
+  text = f"{tr('downloading...')} {percent}%"
+  speed = format_download_speed(bytes_per_second)
+  return f"{text} · {speed}" if speed else text
 
 
 def time_ago(date: datetime.datetime | None) -> str:
@@ -111,7 +120,12 @@ class SoftwareLayout(Widget):
       self._waiting_for_updater = False
       self._download_btn.action_item.set_enabled(False)
       # Use the mapping, with a fallback to the original state string
-      display_text = STATE_TO_DISPLAY_TEXT.get(updater_state, updater_state)
+      if updater_state == "downloading...":
+        percent = ui_state.params.get("UpdaterDownloadPercent")
+        speed = ui_state.params.get("UpdaterDownloadSpeed")
+        display_text = download_state_text(percent, speed)
+      else:
+        display_text = STATE_TO_DISPLAY_TEXT.get(updater_state, updater_state)
       self._download_btn.action_item.set_value(display_text)
     else:
       if failed_count > 0:

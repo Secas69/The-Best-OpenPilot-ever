@@ -43,9 +43,12 @@ button returns to today's texts.
 
 - Files:
   - `openpilot/system/updated/progress.py` (new): pure-Python git progress parser, speed estimator,
-    line-splitting reader; no `fcntl`, no Params import, so it is unit-testable on the Windows host
-  - `openpilot/system/updated/updated.py`: streaming command runner, Params-backed progress reporter,
-    wiring in `fetch_update()`, param lifecycle
+    line-splitting reader and streaming command runner; no `fcntl`, no Params or `swaglog` import,
+    so it is unit-testable on the Windows host
+  - `openpilot/system/updated/updated.py`: Params-backed progress reporter (`DownloadProgress`),
+    wiring in `fetch_update()`
+  - `openpilot/common/params_keys.h`: the two new params (`UpdaterDownloadPercent` INT,
+    `UpdaterDownloadSpeed` FLOAT, `CLEAR_ON_MANAGER_START`)
   - `openpilot/system/updated/tests/__init__.py` and
     `openpilot/system/updated/tests/test_progress.py` (new)
   - `lfs.py`: optional throttled progress line in `pull()` (only takes effect for updates whose
@@ -58,58 +61,98 @@ button returns to today's texts.
 
 ## Steps
 
-- [ ] `progress.py`: `parse_git_progress(line)` for `Receiving objects:` with and without the
+- [x] `progress.py`: `ProgressParser.feed(line)` for `Receiving objects:` with and without the
       `| <rate>` part and for the `100% ..., done.` case; unit conversion KiB/MiB/GiB to bytes;
-      a speed estimator (git-reported rate when present, exponential moving average over the
-      received-bytes delta otherwise); a line reader that yields on `\r` and `\n`.
-- [ ] `updated.py`: add `run_streaming(cmd, cwd=None, env=None, timeout=None, on_line=None)` using
-      `subprocess.Popen` with `stderr=subprocess.STDOUT`, capturing the full output, calling the
-      callback per progress line, raising `CalledProcessError` with the output on a non-zero exit
-      code and killing the child on timeout. `run()` stays unchanged for all other call sites.
-- [ ] `updated.py`: add a Params-backed progress reporter with `UpdaterDownloadPercent` (int,
-      -1 unknown) and `UpdaterDownloadSpeed` (float bytes/s, -1 unknown), writes throttled to at
-      most one per second or on percent change, `block=False`; reset on start, end and in a
-      `finally` on failure. Clear both params in `set_params()` and before `UpdaterState` goes to
-      `idle`.
-- [ ] `updated.py` `fetch_update()`: run `git fetch --progress`, both `git submodule update`
-      commands with `--progress` (verify the device git accepts it) and `tools/lfs.sh pull` through
-      `run_streaming`, feeding the parser/reporter from the callback. Progress lines must not be
-      logged raw: the returned output that is logged and used in error messages keeps only
-      non-progress lines, capped in length, while the full raw text stays internal.
-- [ ] `lfs.py` `pull()`: while objects finish downloading, print a throttled progress line to stderr
-      (done/total objects and received bytes); parse that line in `updated.py` as a third progress
-      source. Older candidates print nothing, so the UI just shows plain `downloading...` there.
-- [ ] UI `openpilot/selfdrive/ui/layouts/settings/software.py`: in `_update_state()`, when
-      `updater_state == "downloading..."` and `UpdaterDownloadPercent >= 0`, build the value as
-      `tr("downloading...")` plus ` <pct>%` plus ` · <speed>` when the speed is > 0, formatted
-      1024-based with one decimal (`MB/s`); otherwise keep the existing mapping. Check the text fits
-      the tici list item value area and shorten the label if it is truncated.
-- [ ] Tests: parser cases (with and without rate, 100%/done, unrelated lines), speed estimator,
-      `run_streaming` with a Python child emitting `\r`-separated progress lines (success, non-zero
-      exit carrying output, timeout), reporter throttle and reset with a put-callback stub, UI
-      formatting helper.
-- [ ] Lint (`uvx ruff check`, `scripts/lint/check_indentation.py`) on the changed Python files and
-      `py_compile` of the changed files.
-- [ ] Commit the plan first (`plan: update download progress`), then implement, then mandatory
+      `SpeedEstimator` (git-reported rate when present, exponential moving average over the
+      received-bytes delta otherwise); `iter_lines()` that yields on `\r` and `\n`.
+- [x] `progress.py`: `run_streaming(cmd, cwd=None, env=None, timeout=None, on_line=None,
+      on_callback_error=None)` using `subprocess.Popen` with `stderr=subprocess.STDOUT`, calling the
+      callback per line while the command runs, raising `CalledProcessError` (or `TimeoutExpired`
+      after killing the child) with the output. Deviation from the draft: `run_streaming` lives in
+      `progress.py` instead of `updated.py`, and it returns the progress-filtered, capped output
+      (no raw copy kept) - `updated.py` imports `fcntl` and `swaglog`, neither of which imports on
+      the Windows host, so keeping the runner next to the parser is what makes it unit-testable.
+      `run()` stays unchanged for all other call sites.
+- [x] `updated.py`: `DownloadProgress` reporter with `UpdaterDownloadPercent` (int, -1 unknown) and
+      `UpdaterDownloadSpeed` (float bytes/s, -1 unknown), registered in
+      `openpilot/common/params_keys.h` (`CLEAR_ON_MANAGER_START`); writes throttled to one per
+      second plus the first known percent, `block=False`; guard lock plus `active` flag so lines of
+      an abandoned reader thread are ignored; one instance per streamed command. Values are cleared
+      by `stop()` after every streamed command and by `set_params()` (which runs right after
+      `UpdaterState` goes back to `idle`).
+- [x] `updated.py` `fetch_update()`: `run_download()` wraps `progress.start()/stop()` around
+      `run_streaming` for `git fetch --progress`, both `git submodule update ... --progress` calls
+      and `tools/lfs.sh pull` (with `LFS_PROGRESS=1`); local steps keep `run()`. Progress lines are
+      dropped from everything that is logged or put into `LastUpdateException`.
+- [x] `lfs.py` `pull()`: `LfsProgressReporter` prints a throttled `lfs progress: <percent>
+      <downloaded_bytes> <total_bytes>` line to stderr when `LFS_PROGRESS` is set. Percent counts
+      bytes of all objects including ones already in the store (so it reaches 100), the byte
+      counter carries only freshly downloaded bytes (rate source) with a per-span high-water mark so
+      retries do not count bytes twice. Older candidates print nothing, so the UI just shows plain
+      `downloading...` there.
+- [x] UI `openpilot/selfdrive/ui/layouts/settings/software.py`: in `_update_state()`, when
+      `updater_state == "downloading..."`, `download_state_text()` builds the value from
+      `tr("downloading...")`, the percent and ` · <speed>`; otherwise the existing mapping.
+      `format_download_speed()` lives in `progress.py` (testable on the host) and formats decimal
+      units (`MB/s` above 1 MB/s, `kB/s` below) so the label matches the math; the draft said
+      1024-based. `ButtonAction.get_width_hint()` sizes the value area to the text, so the line
+      fits without eliding (33 characters at font size 50 on the 2160-wide tici UI).
+- [x] Tests: `openpilot/system/updated/tests/test_progress.py` with plain `unittest.TestCase`
+      (not `OpenpilotTestCase`, whose `manager`/`hardware` import needs `fcntl`): parser cases
+      (rate/no rate, byte units, `done.`, restart on percent and received-byte drops, unrelated
+      lines), speed estimator, `iter_lines`, `strip_progress_lines`, `run_streaming` with a Python
+      child emitting `\r`-separated progress lines (success, non-zero exit, timeout, failing
+      callback), and `format_download_speed`. The reporter is exercised through the
+      parser/estimator; there is no separate put-callback stub because `DownloadProgress` itself
+      needs the native Params.
+- [x] Lint (`uvx ruff check`), `scripts/lint/check_indentation.py` and `py_compile` on the changed
+      Python files.
+- [x] Commit the plan first (`plan: update download progress`), then implement, then mandatory
       independent review by both `glm-5.3-flash` and `deepseek-v4.1-flash` in rounds until both
       report no bugs; record the verdict in this plan.
 
 ## Verification
 
-- [ ] Unit tests on the Windows host:
-      `.venv/Scripts/python.exe -m pytest openpilot/system/updated/tests/test_progress.py`.
-      Everything these tests import must not import `fcntl` or the native Params library; the
-      reporter is tested through a plain put-callback.
-- [ ] Lint and indentation checks on the changed files.
-- [ ] Static check of the UI file (`raylib_nb` is not available on the host).
-- [ ] Plan-match check against this file before the commits.
-- [ ] Independent subagent review (`glm-5.3-flash` and `deepseek-v4.1-flash`, round verdicts
+- [x] Unit tests on the Windows host:
+      `.venv/Scripts/python.exe -m pytest openpilot/system/updated/tests/test_progress.py`:
+      28 passed.
+- [x] `uvx ruff check` on `progress.py`, `updated.py`, `test_progress.py`, `software.py`, `lfs.py`:
+      All checks passed. `scripts/lint/check_indentation.py`: exit 0. `py_compile`: OK.
+- [x] Static check of the UI file (`raylib_nb` is not available on the host).
+- [x] Plan-match check against this file before the commits.
+- [x] Independent subagent review (`glm-5.3-flash` and `deepseek-v4.1-flash`, round verdicts
       recorded here).
+      Round 1 verdict: both found bugs. Fixed: (1) lfs.py counted retried bytes twice -> per-span
+      high-water mark in `download_http`; (2) LFS percent from raw received bytes could exceed 100
+      and stored objects spiked the rate -> reporter emits percent plus downloaded-only bytes,
+      parser clamps to 100 and feeds only downloaded bytes to the speed estimator; (3)
+      `run_streaming` could leave its reader thread behind after a timeout (stale `feed` after
+      `stop`) -> guarded `on_callback_error`, OSError-tolerant reader, per-command
+      `DownloadProgress` with lock and `active` flag, snapshot of the collected lines; (4) rate was
+      not cleared when a new transfer started without a percent drop (consecutive `100%` submodule
+      clones) -> parser reports `restarted` on percent or received-byte drops and the reporter
+      clears the rate; (5) git byte units (`532 bytes | 0 bytes/s`) were not parsed -> regex accepts
+      `bytes?`; (6) `format_download_speed` showed `0 kB/s` and `1000 kB/s` -> promotes to `B/s`/
+      `MB/s`. Plan-match points taken: scope lists `params_keys.h`, param clearing described as
+      implemented.
+      Round 2 verdict: `glm-5.3-flash` no bugs; `deepseek-v4.1-flash` found four edge cases. Fixed:
+      (1) after a percent-drop restart a size-less line kept the old received-byte baseline, so the
+      next sized line reported a second restart -> restart now resets the baseline; (2) speeds below
+      0.5 B/s formatted as `0 B/s` -> empty instead; (3) lfs.py `print` to a closed stderr raised
+      `BrokenPipeError` inside the retryable `ConnectionError` clause of `download_http` and could
+      double-count a chunk -> reporter disables itself on `OSError` and `reported` advances before
+      `add_bytes`; (4) git translates the progress title and wraps it to `COLUMNS` -> streamed
+      commands run with `LC_ALL=C` and `COLUMNS=200`. Tests 28 passed.
+      Round 3 verdict: no bugs from either reviewer (`deepseek-v4.1-flash`, `glm-5.3-flash`); all
+      four fixes verified, 28 tests pass, ruff/indentation/py_compile clean.
 - [ ] On-device check (user): the Software panel shows a growing percentage and a plausible MB/s
       while downloading, plain `downloading...` during the local steps, and the normal texts again
       after the download finishes or fails.
 
 ## Status
 
-- [ ] in progress
-- [ ] done
+- [x] in progress
+- [x] done
+
+Note: the on-device check above is left for the user; the host tests, lint and the three review
+rounds are done and clean.

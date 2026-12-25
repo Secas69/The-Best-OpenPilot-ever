@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -184,13 +185,68 @@ def object_info(objects):
   return found
 
 
-def download_http(oid, size, path, span=None, url=None, headers=None):
+class LfsProgressReporter:
+  """Prints pull() progress to stderr for the updater when LFS_PROGRESS is set (throttled).
+
+  The percentage counts every object of the pull, including ones already in the store, so it
+  reaches 100. The byte counter carries only freshly downloaded bytes: that is what the updater
+  turns into a transfer rate, so stored objects must not show up there as a burst."""
+
+  INTERVAL = 0.5
+
+  def __init__(self, objects: int, total_bytes: int):
+    self.enabled = os.environ.get("LFS_PROGRESS", "").upper() in TRUE_VALUES
+    self.objects = objects
+    self.total_bytes = max(total_bytes, 0)
+    self.finished = 0
+    self.stored = 0
+    self.received = 0
+    self._lock = threading.Lock()
+    self._last = 0.0
+
+  def percent(self) -> int:
+    if self.total_bytes <= 0:
+      return 0
+    return min(100, (self.stored + self.received) * 100 // self.total_bytes)
+
+  def add_bytes(self, count: int) -> None:
+    if not self.enabled:
+      return
+    with self._lock:
+      self.received += count
+      self._emit()
+
+  def complete(self, size: int | None = None) -> None:
+    if not self.enabled:
+      return
+    with self._lock:
+      # an object already in the store was not downloaded now: it counts towards the percentage,
+      # not towards the transfer rate
+      if size is not None:
+        self.stored += size
+      self.finished += 1
+      self._emit(self.finished >= self.objects)
+
+  def _emit(self, force: bool = False) -> None:
+    now = time.monotonic()
+    if not force and now - self._last < self.INTERVAL:
+      return
+    self._last = now
+    try:
+      print(f"lfs progress: {self.percent()} {self.received} {self.total_bytes}", file=sys.stderr, flush=True)
+    except OSError:
+      # a closed stderr (updater exited) must never fail the download, let alone look like a
+      # retryable network error: stop reporting from here on
+      self.enabled = False
+
+
+def download_http(oid, size, path, span=None, url=None, headers=None, progress=None):
   ranges = min(RANGES, max(1, (size + RANGE_MIN - 1) // RANGE_MIN))
   if span is None and ranges > 1:
     # each range writes its own slice of one preallocated file
     with path.open("wb") as out:
       out.truncate(size)
-    parallel(download_http, [(oid, size, path, (i * size // ranges, (i + 1) * size // ranges - 1), url, headers) for i in range(ranges)], ranges)
+    parallel(download_http, [(oid, size, path, (i * size // ranges, (i + 1) * size // ranges - 1), url, headers, progress) for i in range(ranges)], ranges)
     return
 
   if url is None:
@@ -200,6 +256,9 @@ def download_http(oid, size, path, span=None, url=None, headers=None):
   if span is not None:
     request.add_header("Range", f"bytes={span[0]}-{span[1]}")
   expected_size = size if span is None else span[1] - span[0] + 1
+  # highest byte count already handed to progress for this span: a retry downloads from byte 0
+  # again and must not report the same bytes a second time
+  reported = 0
   for attempt in range(4):
     try:
       with urllib.request.urlopen(request, timeout=30) as response, path.open("wb" if span is None else "r+b") as out:
@@ -210,6 +269,9 @@ def download_http(oid, size, path, span=None, url=None, headers=None):
         while chunk := response.read(1024 * 1024):
           out.write(chunk)
           written += len(chunk)
+          if progress is not None and written > reported:
+            delta, reported = written - reported, written
+            progress.add_bytes(delta)
       if written != expected_size:
         raise http.client.HTTPException(f"incomplete download for {oid}")
       return
@@ -242,24 +304,28 @@ def endpoint_objects(objects):
   return found
 
 
-def download_one(oid, size):
+def download_one(oid, size, progress=None):
   dst = object_path(oid)
   with object_lock(oid):
     if valid(dst, size):
       dst.touch()
+      if progress is not None:
+        progress.complete(size)
       return dst
     dst.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f"{oid}-", dir=dst.parent) as directory:
       tmp = Path(directory) / "object"
       try:
-        download_http(oid, size, tmp)
+        download_http(oid, size, tmp, progress=progress)
       except urllib.error.HTTPError as error:
         if error.code != 404 or not lfs_config("url") or oid not in (found := endpoint_objects({oid: size})):
           raise
-        download_http(oid, size, tmp, url=found[oid][0], headers=found[oid][1])
+        download_http(oid, size, tmp, url=found[oid][0], headers=found[oid][1], progress=progress)
       if tmp.stat().st_size != size or hash_file(tmp) != oid:
         raise RuntimeError(f"sha256 mismatch for {oid}")
       os.replace(tmp, dst)
+      if progress is not None:
+        progress.complete()
       return dst
 
 
@@ -421,7 +487,8 @@ def pull(exclude=None):
     exclude = lfs_config("fetchexclude")
   if exclude:
     found = {obj: kept for obj, paths in found.items() if (kept := [path for path in paths if not excluded(path, exclude)])}
-  parallel(download_one, found)
+  reporter = LfsProgressReporter(len(found), sum(size for _oid, size in found))
+  parallel(lambda oid, size: download_one(oid, size, reporter), found)
   materialized = []
   for (oid, size), paths in found.items():
     for name in paths:

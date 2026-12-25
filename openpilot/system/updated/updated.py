@@ -8,6 +8,7 @@ import shutil
 import signal
 import fcntl
 import threading
+import time
 from collections import defaultdict
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
 from openpilot.common.hardware import AGNOS, HARDWARE
 from openpilot.common.version import SP_BRANCH_MIGRATIONS
+from openpilot.system.updated.progress import ProgressParser, run_streaming
 
 LOCK_FILE = os.getenv("UPDATER_LOCK_FILE", "/tmp/safe_staging_overlay.lock")
 STAGING_ROOT = os.getenv("UPDATER_STAGING_ROOT", "/data/safe_staging")
@@ -48,6 +50,78 @@ ROUTES_NO_CONNECTIVITY_MAX = 84
 # send an offroad prompt after this many hours onroad and this many routes
 HOURS_NO_CONNECTIVITY_PROMPT = 23
 ROUTES_NO_CONNECTIVITY_PROMPT = 80
+
+# unknown value of the download progress params
+DOWNLOAD_UNKNOWN = -1
+# seconds between two writes of the download progress params
+PROGRESS_WRITE_INTERVAL = 1.0
+# seconds between two download progress log lines
+PROGRESS_LOG_INTERVAL = 2.0
+
+
+class DownloadProgress:
+  """Publishes the active download transfer's percent and rate through Params.
+
+  The values describe the transfer that is running right now: percent restarts when the next
+  git fetch/submodule clone/lfs pull begins, and both params go back to DOWNLOAD_UNKNOWN while
+  no transfer is running, so the UI shows plain "downloading..." during the local steps. One
+  instance belongs to exactly one streamed command: lines arriving late from a stale reader thread
+  are ignored because start()/stop() never run again on that instance."""
+
+  def __init__(self, params: Params):
+    self.params = params
+    self.parser = ProgressParser()
+    self.percent = DOWNLOAD_UNKNOWN
+    self.rate = float(DOWNLOAD_UNKNOWN)
+    self._shown_percent = DOWNLOAD_UNKNOWN
+    self._last_write = 0.0
+    self._last_log = 0.0
+    self._active = False
+    self._lock = threading.Lock()
+
+  def start(self) -> None:
+    with self._lock:
+      self._active = True
+      self.parser.reset()
+      self.percent = DOWNLOAD_UNKNOWN
+      self.rate = float(DOWNLOAD_UNKNOWN)
+      self._write()
+
+  def stop(self) -> None:
+    with self._lock:
+      self._active = False
+      self.percent = DOWNLOAD_UNKNOWN
+      self.rate = float(DOWNLOAD_UNKNOWN)
+      self._write()
+
+  def feed(self, line: str) -> None:
+    with self._lock:
+      if not self._active:
+        return
+      sample = self.parser.feed(line)
+      if sample is None:
+        return
+      if sample.restarted:
+        self.rate = float(DOWNLOAD_UNKNOWN)
+      if sample.percent is not None:
+        self.percent = sample.percent
+      if sample.rate is not None and sample.rate >= 0:
+        self.rate = sample.rate
+
+      now = time.monotonic()
+      first_sample = self._shown_percent < 0 <= self.percent
+      if first_sample or now - self._last_write >= PROGRESS_WRITE_INTERVAL:
+        self._write()
+      if now - self._last_log >= PROGRESS_LOG_INTERVAL:
+        self._last_log = now
+        speed = f", {self.rate / 1024**2:.1f} MiB/s" if self.rate >= 0 else ""
+        cloudlog.info(f"updating: {self.percent}%{speed}")
+
+  def _write(self) -> None:
+    self._last_write = time.monotonic()
+    self._shown_percent = self.percent
+    self.params.put("UpdaterDownloadPercent", int(self.percent), block=False)
+    self.params.put("UpdaterDownloadSpeed", float(self.rate), block=False)
 
 
 class UserRequest:
@@ -421,6 +495,8 @@ class Updater:
   def set_params(self, update_success: bool, failed_count: int, exception: str | None) -> None:
     self.params.put("UpdateFailedCount", failed_count, block=True)
     self.params.put("UpdaterTargetBranch", self.target_branch, block=True)
+    self.params.put("UpdaterDownloadPercent", DOWNLOAD_UNKNOWN, block=True)
+    self.params.put("UpdaterDownloadSpeed", float(DOWNLOAD_UNKNOWN), block=True)
 
     self.params.put_bool("UpdaterFetchAvailable", self.update_available, block=True)
     if len(self.branches):
@@ -568,35 +644,56 @@ class Updater:
     run(["git", "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], OVERLAY_MERGED)
 
     branch = self.target_branch
-    git_fetch_output = run(["git", "fetch", "origin", branch], OVERLAY_MERGED)
+
+    def run_download(cmd: list[str], env: dict[str, str] | None = None) -> str:
+      # a fresh reporter per command: progress only describes the transfer running right now, and
+      # lines a stale reader thread might still deliver go to an instance that is already stopped
+      progress = DownloadProgress(self.params)
+      # git translates its progress title and wraps it to the terminal width: keep it English and
+      # on one line so the parser matches it
+      stream_env = dict(os.environ if env is None else env)
+      stream_env["LC_ALL"] = "C"
+      stream_env["COLUMNS"] = "200"
+      progress.start()
+      try:
+        return run_streaming(cmd, OVERLAY_MERGED, env=stream_env, on_line=progress.feed,
+                             on_callback_error=lambda: cloudlog.exception("update progress callback failed, continuing without progress"))
+      finally:
+        progress.stop()
+
+    git_fetch_output = run_download(["git", "fetch", "--progress", "origin", branch])
     cloudlog.info("git fetch success: %s", git_fetch_output)
 
     cloudlog.info("git reset in progress")
     # Check out without running the installed LFS client, the new checkout installs its own below
     nolfs = ["-c", "filter.lfs.process=", "-c", "filter.lfs.required=false", "-c", "core.hooksPath=/dev/null"]
-    cmds = [
-      ["git", *nolfs, "checkout", "--force", "--no-recurse-submodules", "-B", branch, "FETCH_HEAD"],
-      ["git", "branch", "--set-upstream-to", f"origin/{branch}"],
-      ["git", *nolfs, "reset", "--hard"],
+    steps = [
+      (["git", *nolfs, "checkout", "--force", "--no-recurse-submodules", "-B", branch, "FETCH_HEAD"], False),
+      (["git", "branch", "--set-upstream-to", f"origin/{branch}"], False),
+      (["git", *nolfs, "reset", "--hard"], False),
       # -e excludes: .venv/ (created by uv sync) and the static model .pkl weights
       # under selfdrive/modeld/models/ are both gitignored, so a plain -xdff would
       # delete them from this overlay view - and finalize_update() copies THIS view
       # into the update candidate, so every update would silently wipe them from the
       # swapped-in checkout. sync_venv()/verify_and_refresh_static_models() below
       # then true up whatever survives against this candidate's own lockfile/pin.
-      ["git", "clean", "-xdff", "-e", ".venv/", "-e", "openpilot/selfdrive/modeld/models/*.pkl*"],
-      ["git", "submodule", "sync"],
-      ["git", "-c", "remote.origin.fetch=^refs/heads/*", "submodule", "update", "--init", "--depth", "1", "--", "tinygrad_repo"],
-      ["git", "submodule", "update", "--init", "--recursive"],
-      ["git", "submodule", "foreach", "--recursive", "git", "reset", "--hard"],
+      (["git", "clean", "-xdff", "-e", ".venv/", "-e", "openpilot/selfdrive/modeld/models/*.pkl*"], False),
+      (["git", "submodule", "sync"], False),
+      (["git", "-c", "remote.origin.fetch=^refs/heads/*", "submodule", "update", "--init", "--depth", "1", "--progress",
+        "--", "tinygrad_repo"], True),
+      (["git", "submodule", "update", "--init", "--recursive", "--progress"], True),
+      (["git", "submodule", "foreach", "--recursive", "git", "reset", "--hard"], False),
     ]
-    r = [run(cmd, OVERLAY_MERGED) for cmd in cmds]
+    r = [run_download(cmd) if download else run(cmd, OVERLAY_MERGED) for cmd, download in steps]
     cloudlog.info("git reset success: %s", '\n'.join(r))
 
     # Only checkouts with LFS files need a client, so release updates don't depend on git-lfs
     if run(["git", "ls-files", ":(attr:filter=lfs)"], OVERLAY_MERGED):
       lfs = os.path.join(OVERLAY_MERGED, "tools/lfs.sh")
-      run([lfs, "pull"] if os.path.isfile(lfs) else ["git", "lfs", "pull"], OVERLAY_MERGED)
+      if os.path.isfile(lfs):
+        run_download([lfs, "pull"], env=dict(os.environ, LFS_PROGRESS="1"))
+      else:
+        run(["git", "lfs", "pull"], OVERLAY_MERGED)
 
     # TODO: show agnos download progress
     if AGNOS:
