@@ -127,8 +127,11 @@ class TestFeedback(OpenpilotTestCase):
 class TestSteeringFaultWhileOff(OpenpilotTestCase):
   FAULTS = (EventName.steerTempUnavailable, EventName.steerTempUnavailableSilent)
 
-  def _run(self, mocker, stalk=True, steering=False, disabling=False):
+  def _run(self, mocker, stalk=True, steering=False, disabling=False, mads_enabled=True, coop=False):
     mads, sd = make_mads(mocker, stalk)
+    mads.enabled_toggle = mads_enabled
+    if coop:
+      mads.CP_SP.flags |= TeslaFlagsSP.COOP_STEERING.value
     mads.enabled = steering
     for e in self.FAULTS:
       sd.events.add(e)
@@ -149,19 +152,35 @@ class TestSteeringFaultWhileOff(OpenpilotTestCase):
   def test_kept_without_the_flag(self, mocker):
     assert self._run(mocker, stalk=False) == [True, True]
 
+  def test_kept_with_mads_off_and_no_coop_steering(self, mocker):
+    assert self._run(mocker, mads_enabled=False) == [True, True]
+
+  def test_ignored_with_coop_steering_when_mads_off(self, mocker):
+    assert self._run(mocker, mads_enabled=False, coop=True) == [False, False]
+
 
 class TestWheelTurn(OpenpilotTestCase):
-  def _run(self, flags):
+  def _run(self, flags, mads_enabled=True, coop=False):
     CP = structs.CarParams()
     CP.brand = "tesla"
     CP_SP = structs.CarParamsSP()
-    CP_SP.flags = flags
+    CP_SP.flags = flags | (TeslaFlagsSP.COOP_STEERING.value if coop else 0)
     events = Events()
     events.add(EventName.steerDisengage)
-    return events, CarSpecificEventsSP(CP, CP_SP).update(structs.CarState(), events)
+    return events, CarSpecificEventsSP(CP, CP_SP, mads_enabled).update(structs.CarState(), events)
 
   def test_firm_turn_only_ends_steering(self):
     events, events_sp = self._run(TeslaFlagsSP.MADS_STALK.value)
+    assert not events.has(EventName.steerDisengage)
+    assert events_sp.has(EventNameSP.lkasDisable)
+
+  def test_firm_turn_ends_everything_with_mads_off(self):
+    events, events_sp = self._run(TeslaFlagsSP.MADS_STALK.value, mads_enabled=False)
+    assert events.has(EventName.steerDisengage)
+    assert not events_sp.has(EventNameSP.lkasDisable)
+
+  def test_firm_turn_only_ends_steering_with_coop_steering(self):
+    events, events_sp = self._run(TeslaFlagsSP.MADS_STALK.value, mads_enabled=False, coop=True)
     assert not events.has(EventName.steerDisengage)
     assert events_sp.has(EventNameSP.lkasDisable)
 
