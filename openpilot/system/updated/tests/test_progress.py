@@ -1,16 +1,23 @@
 import io
+import os
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
+from pathlib import Path
 
 from openpilot.system.updated.progress import (
   LFS_PROGRESS_RE,
   GIT_PROGRESS_RE,
+  ProcessSpeedMeter,
   ProgressParser,
   SpeedEstimator,
   format_download_speed,
   is_progress_line,
   iter_lines,
+  pick_download_rate,
+  read_process_tree_bytes,
   run_streaming,
   strip_progress_lines,
 )
@@ -247,6 +254,113 @@ class TestSpeedFormatting(unittest.TestCase):
   def test_megabytes(self):
     self.assertEqual(format_download_speed(2_500_000), "2.5 MB/s")
     self.assertEqual(format_download_speed(999_999), "1.0 MB/s")
+
+
+class TestPickDownloadRate(unittest.TestCase):
+  def test_fresh_parser_rate_wins(self):
+    self.assertAlmostEqual(pick_download_rate(2_000_000, 10.0, 500_000, 10.0, now=12.0), 2_000_000)
+
+  def test_stale_parser_rate_falls_back_to_fresh_meter_rate(self):
+    self.assertAlmostEqual(pick_download_rate(2_000_000, 10.0, 500_000, 12.9, now=13.0), 500_000)
+
+  def test_stale_meter_rate_expires(self):
+    self.assertIsNone(pick_download_rate(2_000_000, 10.0, 500_000, 10.0, now=13.0))
+
+  def test_meter_only(self):
+    self.assertAlmostEqual(pick_download_rate(None, 0.0, 500_000, 0.9, now=1.0), 500_000)
+
+  def test_unknown(self):
+    self.assertIsNone(pick_download_rate(None, 0.0, None, 0.0, now=1.0))
+
+
+def write_fake_proc(root: Path, pid: int, ppid: int, rchar: int | None) -> None:
+  directory = root / str(pid)
+  directory.mkdir(parents=True)
+  # comm with a space and parentheses, like a real process name can have
+  (directory / "stat").write_bytes(f"{pid} (git (remote) helper) S {ppid} 1234 1 0 0 0".encode())
+  if rchar is not None:
+    (directory / "io").write_bytes(f"rchar: {rchar}\nwchar: 0\nread_bytes: 0\n".encode())
+
+
+class TestProcessTreeBytes(unittest.TestCase):
+  def test_largest_rchar_of_the_tree(self):
+    with tempfile.TemporaryDirectory() as directory:
+      root = Path(directory)
+      write_fake_proc(root, 1, 0, 10)
+      write_fake_proc(root, 100, 1, 1000)
+      write_fake_proc(root, 101, 100, 5000)
+      write_fake_proc(root, 102, 101, 7000)
+      write_fake_proc(root, 103, 100, None)  # no io file
+      write_fake_proc(root, 200, 1, 999999)  # unrelated process
+      self.assertEqual(read_process_tree_bytes(100, str(root)), 7000)
+
+  def test_missing_root_or_proc(self):
+    with tempfile.TemporaryDirectory() as directory:
+      root = Path(directory)
+      write_fake_proc(root, 1, 0, 10)
+      self.assertIsNone(read_process_tree_bytes(555, str(root)))
+      self.assertIsNone(read_process_tree_bytes(1, os.path.join(directory, "missing")))
+
+  def test_real_proc_on_this_host(self):
+    if not os.path.isdir("/proc"):
+      self.skipTest("/proc is not available on this host")
+    self.assertIsNotNone(read_process_tree_bytes(os.getpid()))
+
+
+class TestProcessSpeedMeter(unittest.TestCase):
+  def test_reports_growing_rate(self):
+    values = iter([0, 1_000_000, 2_000_000, 3_000_000, 4_000_000, 5_000_000, 6_000_000])
+    rates: list[float] = []
+    meter = ProcessSpeedMeter(1, rates.append, sampler=lambda _pid: next(values), interval=0.25)
+    meter.start()
+    time.sleep(0.9)
+    meter.stop()
+    self.assertTrue(rates)
+    self.assertGreater(rates[-1], 0)
+
+  def test_broken_sampler_and_callback_are_swallowed(self):
+    calls: list[float] = []
+
+    def broken_callback(rate: float) -> None:
+      calls.append(rate)
+      raise RuntimeError("consumer is gone")
+
+    def sampler(_pid: int) -> int:
+      return 1_000_000
+
+    meter = ProcessSpeedMeter(1, broken_callback, sampler=sampler, interval=0.25)
+    meter.start()
+    time.sleep(0.7)
+    meter.stop()
+    self.assertEqual(len(calls), 1)
+
+    def broken_sampler(_pid: int) -> int:
+      raise OSError("process is gone")
+
+    meter = ProcessSpeedMeter(1, lambda _rate: None, sampler=broken_sampler, interval=0.25)
+    meter.start()
+    time.sleep(0.4)
+    meter.stop()
+
+  def test_stop_without_start_and_after_start_never_raises(self):
+    ProcessSpeedMeter(1, lambda _rate: None).stop()
+
+  def test_stall_stops_reporting(self):
+    rates: list[float] = []
+    meter = ProcessSpeedMeter(1, rates.append, sampler=lambda _pid: 1_000_000, interval=0.25)
+    meter.start()
+    time.sleep(1.4)
+    meter.stop()
+    # constant bytes: the estimator decays for a moment, then the stall guard stops the reports
+    self.assertLess(len(rates), 5)
+
+
+class TestRunStreamingStartedCallback(unittest.TestCase):
+  def test_on_started_receives_a_pid(self):
+    pids: list[int] = []
+    run_streaming(python_cmd("print('x', flush=True)"), on_started=pids.append)
+    self.assertEqual(len(pids), 1)
+    self.assertGreater(pids[0], 0)
 
 
 if __name__ == "__main__":

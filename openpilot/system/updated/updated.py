@@ -3,6 +3,7 @@ import sys
 import os
 import re
 import datetime
+import contextlib
 import subprocess
 import shutil
 import signal
@@ -20,7 +21,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
 from openpilot.common.hardware import AGNOS, HARDWARE
 from openpilot.common.version import SP_BRANCH_MIGRATIONS
-from openpilot.system.updated.progress import ProgressParser, run_streaming
+from openpilot.system.updated.progress import ProcessSpeedMeter, ProgressParser, pick_download_rate, run_streaming
 
 LOCK_FILE = os.getenv("UPDATER_LOCK_FILE", "/tmp/safe_staging_overlay.lock")
 STAGING_ROOT = os.getenv("UPDATER_STAGING_ROOT", "/data/safe_staging")
@@ -55,6 +56,8 @@ ROUTES_NO_CONNECTIVITY_PROMPT = 80
 DOWNLOAD_UNKNOWN = -1
 # seconds between two writes of the download progress params
 PROGRESS_WRITE_INTERVAL = 1.0
+# seconds between two expiry checks of the download rate
+PROGRESS_TICK_INTERVAL = 0.25
 # seconds between two download progress log lines
 PROGRESS_LOG_INTERVAL = 2.0
 
@@ -72,27 +75,82 @@ class DownloadProgress:
     self.params = params
     self.parser = ProgressParser()
     self.percent = DOWNLOAD_UNKNOWN
-    self.rate = float(DOWNLOAD_UNKNOWN)
+    self.parser_rate: float | None = None
+    self.parser_rate_ts = 0.0
+    self.meter_rate: float | None = None
+    self.meter_rate_ts = 0.0
     self._shown_percent = DOWNLOAD_UNKNOWN
+    self._shown_rate = float(DOWNLOAD_UNKNOWN)
     self._last_write = 0.0
     self._last_log = 0.0
     self._active = False
     self._lock = threading.Lock()
+    self._stop_event = threading.Event()
+    self._ticker: threading.Thread | None = None
 
   def start(self) -> None:
     with self._lock:
       self._active = True
       self.parser.reset()
       self.percent = DOWNLOAD_UNKNOWN
-      self.rate = float(DOWNLOAD_UNKNOWN)
+      self.parser_rate = None
+      self.parser_rate_ts = 0.0
+      self.meter_rate = None
+      self.meter_rate_ts = 0.0
       self._write()
+    try:
+      ticker = threading.Thread(target=self._tick_loop, daemon=True)
+      ticker.start()
+    except RuntimeError:
+      cloudlog.exception("could not start the download progress ticker")
+      return
+    self._ticker = ticker
 
   def stop(self) -> None:
+    self._stop_event.set()
+    ticker, self._ticker = self._ticker, None
+    if ticker is not None:
+      with contextlib.suppress(RuntimeError):
+        ticker.join(timeout=1.0)
     with self._lock:
       self._active = False
       self.percent = DOWNLOAD_UNKNOWN
-      self.rate = float(DOWNLOAD_UNKNOWN)
+      self.parser_rate = None
+      self.parser_rate_ts = 0.0
+      self.meter_rate = None
+      self.meter_rate_ts = 0.0
       self._write()
+
+  def _tick_loop(self) -> None:
+    while not self._stop_event.wait(PROGRESS_TICK_INTERVAL):
+      self._tick()
+
+  def _tick(self) -> None:
+    # both rates expire (parser 2.5 s, meter 1.0 s); without this tick a stale speed would stay in
+    # Params during local phases that produce no progress lines (resolving deltas, hashing)
+    with self._lock:
+      if not self._active or self.percent < 0:
+        return
+      now = time.monotonic()
+      if self._rate(now) != self._shown_rate and now - self._last_write >= PROGRESS_WRITE_INTERVAL:
+        self._write()
+
+  def _rate(self, now: float) -> float:
+    rate = pick_download_rate(self.parser_rate, self.parser_rate_ts, self.meter_rate, self.meter_rate_ts, now)
+    return float(DOWNLOAD_UNKNOWN) if rate is None else rate
+
+  def set_speed(self, rate: float) -> None:
+    """Rate from the process I/O meter; the parser's own rate wins while it is fresh."""
+    if rate is None or rate < 0:
+      return
+    with self._lock:
+      if not self._active:
+        return
+      now = time.monotonic()
+      self.meter_rate = rate
+      self.meter_rate_ts = now
+      if self.percent >= 0 and now - self._last_write >= PROGRESS_WRITE_INTERVAL:
+        self._write()
 
   def feed(self, line: str) -> None:
     with self._lock:
@@ -101,27 +159,35 @@ class DownloadProgress:
       sample = self.parser.feed(line)
       if sample is None:
         return
+      now = time.monotonic()
       if sample.restarted:
-        self.rate = float(DOWNLOAD_UNKNOWN)
+        self.parser_rate = None
+        self.parser_rate_ts = 0.0
+        self.meter_rate = None
+        self.meter_rate_ts = 0.0
       if sample.percent is not None:
         self.percent = sample.percent
       if sample.rate is not None and sample.rate >= 0:
-        self.rate = sample.rate
+        self.parser_rate = sample.rate
+        self.parser_rate_ts = now
 
-      now = time.monotonic()
       first_sample = self._shown_percent < 0 <= self.percent
       if first_sample or now - self._last_write >= PROGRESS_WRITE_INTERVAL:
         self._write()
       if now - self._last_log >= PROGRESS_LOG_INTERVAL:
         self._last_log = now
-        speed = f", {self.rate / 1024**2:.1f} MiB/s" if self.rate >= 0 else ""
+        rate = self._rate(now)
+        speed = f", {rate / 1024**2:.1f} MiB/s" if rate >= 0 else ""
         cloudlog.info(f"updating: {self.percent}%{speed}")
 
   def _write(self) -> None:
-    self._last_write = time.monotonic()
+    now = time.monotonic()
+    self._last_write = now
     self._shown_percent = self.percent
+    rate = self._rate(now)
+    self._shown_rate = rate
     self.params.put("UpdaterDownloadPercent", int(self.percent), block=False)
-    self.params.put("UpdaterDownloadSpeed", float(self.rate), block=False)
+    self.params.put("UpdaterDownloadSpeed", float(rate), block=False)
 
 
 class UserRequest:
@@ -645,21 +711,37 @@ class Updater:
 
     branch = self.target_branch
 
-    def run_download(cmd: list[str], env: dict[str, str] | None = None) -> str:
+    def run_download(cmd: list[str], env: dict[str, str] | None = None, use_meter: bool = True) -> str:
       # a fresh reporter per command: progress only describes the transfer running right now, and
       # lines a stale reader thread might still deliver go to an instance that is already stopped
       progress = DownloadProgress(self.params)
+      meter: ProcessSpeedMeter | None = None
       # git translates its progress title and wraps it to the terminal width: keep it English and
       # on one line so the parser matches it
       stream_env = dict(os.environ if env is None else env)
       stream_env["LC_ALL"] = "C"
       stream_env["COLUMNS"] = "200"
+
+      def started(pid: int) -> None:
+        nonlocal meter
+        if not use_meter:
+          return
+        # git does not report a rate until its own throughput estimate is running (~0.5 s of
+        # data, and never for quick packs), so measure the process tree's read bytes as fallback
+        meter = ProcessSpeedMeter(pid, progress.set_speed)
+        meter.start()
+
       progress.start()
       try:
-        return run_streaming(cmd, OVERLAY_MERGED, env=stream_env, on_line=progress.feed,
+        return run_streaming(cmd, OVERLAY_MERGED, env=stream_env, on_line=progress.feed, on_started=started,
                              on_callback_error=lambda: cloudlog.exception("update progress callback failed, continuing without progress"))
       finally:
-        progress.stop()
+        # the meter must never be able to mask the command result or skip the reset below
+        try:
+          if meter is not None:
+            meter.stop()
+        finally:
+          progress.stop()
 
     git_fetch_output = run_download(["git", "fetch", "--progress", "origin", branch])
     cloudlog.info("git fetch success: %s", git_fetch_output)
@@ -691,7 +773,9 @@ class Updater:
     if run(["git", "ls-files", ":(attr:filter=lfs)"], OVERLAY_MERGED):
       lfs = os.path.join(OVERLAY_MERGED, "tools/lfs.sh")
       if os.path.isfile(lfs):
-        run_download([lfs, "pull"], env=dict(os.environ, LFS_PROGRESS="1"))
+        # the LFS client reports exact downloaded bytes in its own progress lines, and its
+        # process also reads local files (index, hash_file), so no process I/O meter here
+        run_download([lfs, "pull"], env=dict(os.environ, LFS_PROGRESS="1"), use_meter=False)
       else:
         run(["git", "lfs", "pull"], OVERLAY_MERGED)
 

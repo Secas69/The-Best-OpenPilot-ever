@@ -111,11 +111,52 @@ button returns to today's texts.
       independent review by both `glm-5.3-flash` and `deepseek-v4.1-flash` in rounds until both
       report no bugs; record the verdict in this plan.
 
+## Follow-up 2026-12-25: speed missing for short/percent-only git transfers
+
+On-device the panel showed only the percentage, no rate. Reproduced on the host with a real
+`git fetch --progress`: git prints the intermediate `Receiving objects:  42% (420/1000)` lines
+with no byte count and no `| <rate>` part until its own throughput estimate has run for about
+0.5 s (2.2 s into the fetch, 2.95 s the first line with `, 720.00 KiB | 1.40 MiB/s`), and small
+packs only get `, <size> | <rate>` on the final `done.` line. During that window `sample.rate`
+stays `None`, so `UpdaterDownloadSpeed` stayed -1 and the panel showed only `downloading... 42%`.
+
+Fix: measure the command's read bytes independently of git's output. `ProcessSpeedMeter` in
+`progress.py` samples the largest `rchar` (`/proc/<pid>/io`) of the command's process tree every
+0.25 s (pipeline stages each read the same stream, so the largest value is taken, not the sum),
+turns it into a rate with `SpeedEstimator` and hands it to `DownloadProgress.set_speed()`.
+`DownloadProgress` keeps the parser's rate (git's own rate or the estimate from byte counts,
+including lfs lines) while it is fresh (2.5 s) and falls back to a fresh meter rate (1.0 s TTL)
+otherwise; the meter stops publishing once the tree's read bytes did not grow for 0.75 s so the
+rate disappears during local steps (resolving deltas, hashing). `rchar` counts all reads, not
+only network bytes, so the meter is enabled for `git fetch` and both `git submodule update`
+calls only; the LFS pull has exact downloaded bytes in its own progress lines (`use_meter=False`).
+`run_download()` starts the meter from `run_streaming`'s new `on_started(pid)` callback and
+stops it in `finally` before the progress reset (nested `try`, and `start()` only publishes the
+thread after a successful start so `stop()` can never raise). An expiry ticker thread inside
+`DownloadProgress` (0.25 s) rewrites the speed params when the effective rate changed (including
+expiry to unknown), so a stale speed disappears during local phases that print no progress lines.
+On hosts without `/proc` the meter silently yields nothing and the previous behavior applies.
+
+- [x] `progress.py`: `read_process_tree_bytes(root_pid, proc_root="/proc")` (max `rchar` over the
+tree, tolerant to vanished processes, returns `None` when `/proc` is unavailable),
+`ProcessSpeedMeter` (daemon sampler thread, injectable sampler and interval, callback errors
+swallowed), `run_streaming(..., on_started=None)` calling the pid callback right after spawn.
+- [x] `updated.py` `DownloadProgress`: `parser_rate` with timestamp and `meter_rate`, effective
+rate picks the fresh parser rate first and `set_speed()` updates the meter rate and writes
+throttled; expiry ticker thread (`PROGRESS_TICK_INTERVAL = 0.25` s) writes when the effective rate
+changed, `_shown_rate` tracks the last written value; `run_download()` starts/stops the meter.
+- [x] Tests: fake `/proc` tree for `read_process_tree_bytes`, meter rate callback with injected
+sampler/interval and stall/stop behavior, effective-rate precedence and expiry in
+`pick_download_rate`, `run_streaming` `on_started`.
+- [x] Lint, indentation, py_compile; tests run and recorded below.
+
 ## Verification
 
 - [x] Unit tests on the Windows host:
       `.venv/Scripts/python.exe -m pytest openpilot/system/updated/tests/test_progress.py`:
-      28 passed.
+      40 passed, 1 skipped (the real `/proc` check skips on the Windows host).
+- [x] `uvx ruff check`, `scripts/lint/check_indentation.py`, `py_compile` on the changed files:
+      clean.
 - [x] `uvx ruff check` on `progress.py`, `updated.py`, `test_progress.py`, `software.py`, `lfs.py`:
       All checks passed. `scripts/lint/check_indentation.py`: exit 0. `py_compile`: OK.
 - [x] Static check of the UI file (`raylib_nb` is not available on the host).
@@ -145,6 +186,21 @@ button returns to today's texts.
       commands run with `LC_ALL=C` and `COLUMNS=200`. Tests 28 passed.
       Round 3 verdict: no bugs from either reviewer (`deepseek-v4.1-flash`, `glm-5.3-flash`); all
       four fixes verified, 28 tests pass, ruff/indentation/py_compile clean.
+      Round 4 (follow-up) verdict: `glm-5.3-flash` no blocking bugs, two minor findings;
+      `deepseek-v4.1-flash` two real findings plus one hardening. Fixed: (1) `ProcessSpeedMeter`
+      published the thread object before `start()`, so a failed `start()` made `stop()` raise out
+      of the `finally` and skip the progress reset -> thread assigned only after success, guarded
+      join, nested `try/finally` in `run_download`; (2) the meter's `rchar` includes local reads,
+      so the LFS pull no longer uses the meter (`use_meter=False`), and the meter stops
+      publishing after 0.75 s without byte growth while its rate expires after 1.0 s; (3) the
+      descendant walk now has a visited set against a parent cycle from a pid-reuse race.
+      Round 5 verdict: `glm-5.3-flash` no bugs; `deepseek-v4.1-flash` found that the rate TTLs were
+      only evaluated on a write, so after the meter stopped publishing (local phases without
+      progress lines, e.g. resolving deltas or LFS hashing) the last speed stayed frozen in Params.
+      Fixed with a 0.25 s expiry ticker inside `DownloadProgress` that writes when the effective
+      rate changed (`_shown_rate` tracks the last written value); tests 40 passed, 1 skipped.
+      Round 6 verdict: no bugs from either reviewer (`deepseek-v4.1-flash`, `glm-5.3-flash`); the
+      ticker resolves the stale-rate finding, 40 tests pass, ruff/indentation/py_compile clean.
 - [ ] On-device check (user): the Software panel shows a growing percentage and a plausible MB/s
       while downloading, plain `downloading...` during the local steps, and the normal texts again
       after the download finishes or fails.

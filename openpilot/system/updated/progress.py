@@ -38,6 +38,16 @@ MAX_COMMAND_OUTPUT = 5000
 SPEED_TAU = 3.0
 # minimum time between two received-byte samples of the fallback rate estimate (seconds)
 SPEED_MIN_SAMPLE = 0.2
+# a rate reported by the tool or estimated from its byte counts wins over the process I/O meter
+# for this many seconds after its last update
+PARSER_RATE_TTL = 2.5
+# the process I/O meter's rate is only trusted this long after its last sample, so it disappears
+# when the transfer stops (local steps like resolving deltas or hashing)
+METER_RATE_TTL = 1.0
+# the meter stops publishing once the process tree's read bytes did not grow for this long
+METER_STALL_TIMEOUT = 0.75
+# seconds between two /proc samples of the process speed meter
+PROCESS_SAMPLE_INTERVAL = 0.25
 
 
 @dataclasses.dataclass(frozen=True)
@@ -151,6 +161,138 @@ def is_progress_line(line: str) -> bool:
   return bool(line) and (GIT_PROGRESS_RE.match(line) is not None or LFS_PROGRESS_RE.match(line) is not None)
 
 
+def pick_download_rate(parser_rate: float | None, parser_rate_ts: float, meter_rate: float | None,
+                       meter_rate_ts: float, now: float, parser_ttl: float = PARSER_RATE_TTL,
+                       meter_ttl: float = METER_RATE_TTL) -> float | None:
+  """Effective rate: the fresh tool-reported/estimated rate first, a fresh meter rate otherwise."""
+  if parser_rate is not None and now - parser_rate_ts <= parser_ttl:
+    return parser_rate
+  if meter_rate is not None and now - meter_rate_ts <= meter_ttl:
+    return meter_rate
+  return None
+
+
+def read_process_tree_bytes(root_pid: int, proc_root: str = "/proc") -> int | None:
+  """Largest 'rchar' of root_pid and its descendants, or None when /proc is not available.
+
+  Every stage of a transfer pipeline reads the same stream (remote helper, fetch-pack, index-pack),
+  so the stages are not summed - that would count the download two or three times. The largest
+  value is the best estimate of the bytes transferred so far. Linux only."""
+  try:
+    entries = os.listdir(proc_root)
+  except OSError:
+    return None
+
+  parents: dict[int, int] = {}
+  for name in entries:
+    if not name.isdigit():
+      continue
+    try:
+      with open(os.path.join(proc_root, name, "stat"), "rb") as f:
+        stat = f.read()
+    except OSError:
+      continue  # the process exited meanwhile
+    # 'pid (comm) state ppid ...': comm can contain spaces and parentheses, so split after the last ')'
+    rest = stat[stat.rfind(b")") + 1:].split()
+    if len(rest) < 2:
+      continue
+    try:
+      parents[int(name)] = int(rest[1])
+    except ValueError:
+      continue
+  if root_pid not in parents:
+    return None
+
+  children: dict[int, list[int]] = {}
+  for pid, ppid in parents.items():
+    children.setdefault(ppid, []).append(pid)
+  tree: list[int] = []
+  seen: set[int] = {root_pid}
+  stack = [root_pid]
+  while stack:
+    pid = stack.pop()
+    tree.append(pid)
+    for child in children.get(pid, ()):
+      # seen guards against a parent cycle from a pid-reuse race while /proc was scanned
+      if child not in seen:
+        seen.add(child)
+        stack.append(child)
+
+  largest: int | None = None
+  for pid in tree:
+    try:
+      with open(os.path.join(proc_root, str(pid), "io"), "rb") as f:
+        first = f.readline()
+    except OSError:
+      continue
+    if not first.startswith(b"rchar:"):
+      continue
+    try:
+      rchar = int(first.split()[1])
+    except (IndexError, ValueError):
+      continue
+    largest = rchar if largest is None else max(largest, rchar)
+  return largest
+
+
+class ProcessSpeedMeter:
+  """Transfer rate of a running command from the bytes its process tree reads (Linux /proc).
+
+  git only adds its byte count and rate to a progress line once its throughput estimate has run
+  for about half a second, and small packs get no rate before the final "done." line - until
+  then the lines are percent-only. Sampling /proc/<pid>/io 'rchar' gives a rate from the start,
+  independently of what the tool prints. rchar counts every byte read, not only network data, so
+  this is only used for network-dominated commands (git fetch and submodule updates), where local
+  reads are negligible; the LFS pull has exact byte counts in its own progress lines and keeps
+  the meter off."""
+
+  def __init__(self, root_pid: int, on_rate, sampler=None, interval: float = PROCESS_SAMPLE_INTERVAL):
+    self._root_pid = root_pid
+    self._on_rate = on_rate
+    self._sampler = sampler if sampler is not None else read_process_tree_bytes
+    self._interval = interval
+    self._stop_event = threading.Event()
+    self._thread: threading.Thread | None = None
+
+  def start(self) -> None:
+    thread = threading.Thread(target=self._run, daemon=True)
+    thread.start()
+    # only assigned once running, so stop() never joins a thread that was never started
+    self._thread = thread
+
+  def stop(self) -> None:
+    self._stop_event.set()
+    thread, self._thread = self._thread, None
+    if thread is not None:
+      with contextlib.suppress(RuntimeError):
+        thread.join(timeout=1.0)
+
+  def _run(self) -> None:
+    estimator = SpeedEstimator()
+    last_total: int | None = None
+    last_progress = time.monotonic()
+    while True:
+      now = time.monotonic()
+      try:
+        total = self._sampler(self._root_pid)
+      except Exception:
+        total = None
+      if total is not None:
+        if total != last_total:
+          last_total = total
+          last_progress = now
+        rate = estimator.update(total, now)
+        # while the tree reads nothing (resolving deltas, hashing), the decaying rate would be a
+        # lie: stop publishing it so the consumer's meter rate ages out
+        if rate is not None and rate >= 0 and now - last_progress <= METER_STALL_TIMEOUT:
+          try:
+            self._on_rate(rate)
+          except Exception:
+            return  # the consumer is gone or broken: stop reporting, never break the update
+      if self._stop_event.wait(self._interval):
+        return
+
+
 def format_download_speed(bytes_per_second: float | None) -> str:
   """Transfer rate for the UI, decimal units and promoted when rounding reaches the next unit."""
   if not bytes_per_second or bytes_per_second <= 0:
@@ -203,17 +345,21 @@ def iter_lines(stream: IO[bytes], chunk_size: int = 4096) -> Iterator[str]:
 
 
 def run_streaming(cmd: list[str], cwd: str | None = None, env: dict[str, str] | None = None,
-                  timeout: float | None = None, on_line=None, on_callback_error=None) -> str:
+                  timeout: float | None = None, on_line=None, on_callback_error=None, on_started=None) -> str:
   """Like subprocess check_output, but hands every output line to on_line while it runs.
 
   Progress lines are dropped from the returned output (which is also capped), so logs and error
   messages stay readable. A failing on_line callback is reported once through on_callback_error
-  and does not stop the command: progress reporting must never break an update."""
+  and does not stop the command: progress reporting must never break an update. on_started gets
+  the child's pid right after it was spawned."""
   proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
   assert proc.stdout is not None
   stdout = proc.stdout
   lines: list[str] = []
   callback_failed = False
+  if on_started is not None:
+    with contextlib.suppress(Exception):
+      on_started(proc.pid)
 
   def reader() -> None:
     nonlocal callback_failed
